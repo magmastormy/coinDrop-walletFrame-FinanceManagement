@@ -15,6 +15,7 @@ const TransactionService = require('../services/transactionService');
 const { executeRulesForTransaction } = require('../services/savingsRuleExecutor');
 const { addTransactionToQueue, getJobStatus } = require('../services/transactionQueueService');
 const { getAuthenticatedUserId } = require('../utils/authUser');
+const { parseCsv } = require('../utils/csvParser');
 const { ErrorHandler } = require('../utils/errorHandler');
 const cacheUtil = require('../utils/cacheUtil');
 const isDev = process.env.NODE_ENV !== 'production';
@@ -102,6 +103,121 @@ class TransactionController {
                 status: serverError.status,
                 message: serverError.message,
                 details: error.message
+            });
+        }
+    }
+
+    /**
+     * Import transactions from an uploaded CSV file
+     * Expected columns: amount, date (required); type, description, category, wallet (optional)
+     * @param {Object} req - Express request object
+     * @param {Object} res - Express response object
+     * @returns {Promise<void>}
+     */
+    static async importTransactionsFromCSV(req, res) {
+        try {
+            const userId = getAuthenticatedUserId(req);
+            const MAX_IMPORT_ROWS = 500;
+
+            if (!req.file) {
+                return res.status(400).json({ status: 'fail', message: 'A CSV file is required' });
+            }
+
+            const rows = parseCsv(req.file.buffer.toString('utf8'));
+            if (rows.length < 2) {
+                return res.status(400).json({ status: 'fail', message: 'CSV must have a header and at least one data row' });
+            }
+            if (rows.length - 1 > MAX_IMPORT_ROWS) {
+                return res.status(400).json({ status: 'fail', message: `CSV cannot have more than ${MAX_IMPORT_ROWS} rows` });
+            }
+
+            const headers = rows[0].map(header => header.toLowerCase());
+            const column = (names) => headers.findIndex(header => names.includes(header));
+            const amountIndex = column(['amount']);
+            const dateIndex = column(['date']);
+            if (amountIndex === -1 || dateIndex === -1) {
+                return res.status(400).json({ status: 'fail', message: 'CSV must have "amount" and "date" columns' });
+            }
+            const typeIndex = column(['type']);
+            const descriptionIndex = column(['description', 'memo', 'note']);
+            const categoryIndex = column(['category']);
+            const walletIndex = column(['wallet', 'walletname', 'wallet name']);
+
+            const wallets = await Wallet.find({ userId, isActive: true }).sort({ createdAt: 1 });
+            if (wallets.length === 0) {
+                return res.status(400).json({ status: 'fail', message: 'Create a wallet before importing transactions' });
+            }
+
+            let importedCount = 0;
+            const errors = [];
+
+            for (let i = 1; i < rows.length; i++) {
+                const row = rows[i];
+                const rowNumber = i + 1;
+
+                try {
+                    const rawAmount = parseFloat(row[amountIndex]);
+                    if (!Number.isFinite(rawAmount) || rawAmount === 0) {
+                        throw new Error('Invalid amount');
+                    }
+
+                    const date = new Date(row[dateIndex]);
+                    if (Number.isNaN(date.getTime())) {
+                        throw new Error('Invalid date');
+                    }
+
+                    // Negative amounts are expenses when the type column is missing or empty
+                    let type = typeIndex !== -1 ? (row[typeIndex] || '').toLowerCase() : '';
+                    if (!type) {
+                        type = rawAmount < 0 ? 'expense' : 'income';
+                    }
+                    if (!['income', 'expense'].includes(type)) {
+                        throw new Error('Type must be income or expense');
+                    }
+
+                    let wallet = wallets[0];
+                    if (walletIndex !== -1 && row[walletIndex]) {
+                        wallet = wallets.find(w => w.name.toLowerCase() === row[walletIndex].toLowerCase());
+                        if (!wallet) {
+                            throw new Error(`Wallet "${row[walletIndex]}" not found`);
+                        }
+                    }
+
+                    const description = descriptionIndex !== -1 ? row[descriptionIndex] : '';
+                    const categoryName = categoryIndex !== -1 && row[categoryIndex] ? row[categoryIndex] : 'Uncategorized';
+
+                    await addTransactionToQueue({
+                        userId,
+                        amount: Math.abs(rawAmount),
+                        type,
+                        category: { name: categoryName, type, isNew: true },
+                        description: description || categoryName,
+                        walletId: wallet._id,
+                        date
+                    });
+                    importedCount++;
+                } catch (rowError) {
+                    errors.push({ row: rowNumber, message: rowError.message });
+                }
+            }
+
+            await cacheUtil.del(cacheUtil.generateKey('user_context', userId));
+
+            res.status(importedCount > 0 ? 200 : 400).json({
+                importedCount,
+                skippedCount: errors.length,
+                errors: errors.slice(0, 20)
+            });
+        } catch (error) {
+            logger.error('CSV import failed:', {
+                error: error.message,
+                stack: error.stack,
+                userId: getAuthenticatedUserId(req)
+            });
+            const serverError = ErrorHandler.createError('Could not import transactions', 500);
+            return res.status(serverError.statusCode).json({
+                status: serverError.status,
+                message: serverError.message
             });
         }
     }

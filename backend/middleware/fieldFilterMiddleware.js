@@ -10,7 +10,7 @@ const ALLOWED_FIELDS = {
   transaction: {
     create: ['amount', 'type', 'category', 'description', 'walletId', 'savingsAccountId', 'date'],
     update: ['amount', 'type', 'category', 'description', 'walletId', 'savingsAccountId', 'date'],
-    query: ['page', 'limit', 'type', 'category', 'walletId', 'startDate', 'endDate', 'minAmount', 'maxAmount', 'sortBy', 'sortOrder', 'search']
+    query: ['page', 'limit', 'type', 'category', 'walletId', 'userId', 'startDate', 'endDate', 'minAmount', 'maxAmount', 'sortBy', 'sortOrder', 'search']
   },
   // Category fields
   category: {
