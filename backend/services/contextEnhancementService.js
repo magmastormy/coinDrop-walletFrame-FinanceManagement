@@ -33,9 +33,10 @@ async function enhanceContextData(ctx, userId, { isBudgetQuery, isBalanceQuery, 
         
         // Get all transactions for better analysis
         const Transaction = require('../models/Transaction');
-        const transactions = await Transaction.find({
+        const transactions = (await Transaction.find({
             userId
-        }).populate('category', 'name').sort({ date: -1 }).limit(50);
+        }).populate('categoryId', 'name').sort({ date: -1 }).limit(50).lean())
+            .map(tx => ({ ...tx, category: tx.categoryId }));
         
         if (isDev) logger.debug(`[enhanceContextData] Found ${transactions.length} transactions for analysis`);
         

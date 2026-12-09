@@ -77,8 +77,9 @@ class ZhipuAIContextService {
         Transaction.find({ userId })
           .sort({ date: -1 })
           .limit(10)
-          .populate('category', 'name')
+          .populate('categoryId', 'name')
           .lean()
+          .then(txs => txs.map(tx => ({ ...tx, category: tx.categoryId })))
           .catch(error => {
             logger.error(`[contextService:getContext] Error fetching transactions: ${error.message}`);
             return [];

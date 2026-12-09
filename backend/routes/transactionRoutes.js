@@ -20,7 +20,8 @@ router.use(antiFraudMiddleware);
 router.post('/', sanitizationMiddleware, fieldFilters.transactionCreate, createTransactionValidation, validationMiddleware, TransactionController.createTransaction);
 router.get('/', sanitizationMiddleware, fieldFilters.transactionQuery, transactionQueryValidation, validationMiddleware, TransactionController.getUserTransactions);
 // Static routes must be registered before '/:id' so they aren't captured as an id
-router.patch('/bulk-update', sanitizationMiddleware, fieldFilters.transactionUpdate, TransactionController.bulkUpdateTransactions);
+// (no field filter here: the body is { transactionIds, updateData } and the controller allowlists updateData itself)
+router.patch('/bulk-update', sanitizationMiddleware, TransactionController.bulkUpdateTransactions);
 // Support both PATCH and PUT for transaction updates
 router.patch('/:id', sanitizationMiddleware, fieldFilters.transactionUpdate, updateTransactionValidation, validationMiddleware, TransactionController.updateTransaction);
 router.put('/:id', sanitizationMiddleware, fieldFilters.transactionUpdate, updateTransactionValidation, validationMiddleware, TransactionController.updateTransaction); // Added PUT route

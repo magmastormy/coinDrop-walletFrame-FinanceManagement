@@ -87,7 +87,7 @@ const adminController = {
                 .sort({ createdAt: -1 })
                 .limit(5)
                 .populate('userId', 'username firstName lastName email')
-                .populate('category', 'name color icon')
+                .populate('categoryId', 'name color icon')
                 .lean();
 
             // Log VIEW action on SYSTEM entity
@@ -353,7 +353,7 @@ const adminController = {
             const transactions = await Transaction.find({ userId: id })
                 .sort({ createdAt: -1 })
                 .limit(10)
-                .populate('category', 'name color icon')
+                .populate('categoryId', 'name color icon')
                 .populate('walletId', 'name type balance')
                 .lean();
 
@@ -728,7 +728,7 @@ const adminController = {
                     .skip((page - 1) * limit)
                     .limit(parseInt(limit))
                     .populate('userId', 'username email firstName lastName')
-                    .populate('category', 'name color icon')
+                    .populate('categoryId', 'name color icon')
                     .populate('walletId', 'name type')
                     .lean(),
                 Transaction.countDocuments(filter)
@@ -793,8 +793,7 @@ const adminController = {
             // Get transaction with populated details
             const transaction = await Transaction.findById(id)
                 .populate('userId', 'username email firstName lastName')
-                .populate('category', 'name color icon')
-                .populate('subcategory', 'name color icon')
+                .populate('categoryId', 'name color icon')
                 .populate('walletId', 'name type balance currency')
                 .populate('fromWalletId', 'name type')
                 .populate('toWalletId', 'name type')

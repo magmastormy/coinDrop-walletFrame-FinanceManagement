@@ -19,6 +19,38 @@ const { ErrorHandler } = require('../utils/errorHandler');
 const cacheUtil = require('../utils/cacheUtil');
 const isDev = process.env.NODE_ENV !== 'production';
 
+// Fields a client may change on an existing transaction (API `category` is stored as `categoryId`)
+const TRANSACTION_UPDATABLE_FIELDS = ['amount', 'type', 'description', 'walletId', 'date'];
+const BULK_UPDATABLE_FIELDS = ['description', 'date', 'tags'];
+
+const pickTransactionUpdates = (body = {}, allowedFields = TRANSACTION_UPDATABLE_FIELDS) => {
+    const updates = {};
+    allowedFields.forEach(field => {
+        if (body[field] !== undefined) {
+            updates[field] = body[field];
+        }
+    });
+    const categoryId = body.categoryId !== undefined ? body.categoryId : body.category;
+    if (categoryId !== undefined) {
+        updates.categoryId = categoryId || null;
+    }
+    return updates;
+};
+
+// How a transaction moves its wallet's balance: income adds, expense subtracts, transfers are neutral
+const walletEffect = (tx) => {
+    if (!tx || !tx.walletId) return 0;
+    if (tx.type === 'income') return tx.amount;
+    if (tx.type === 'expense') return -tx.amount;
+    return 0;
+};
+
+const adjustWalletBalance = async (walletId, userId, delta) => {
+    const rounded = Math.round((delta || 0) * 100) / 100;
+    if (!walletId || rounded === 0) return;
+    await Wallet.updateOne({ _id: walletId, userId, isActive: { $ne: false } }, { $inc: { balance: rounded } });
+};
+
 class TransactionController {
     /**
      * Create a new transaction
@@ -468,20 +500,26 @@ class TransactionController {
             }
 
             // Ensure transaction belongs to the user
+            const previous = await Transaction.findOne({ _id: id, userId }).lean();
+
+            if (!previous) {
+                return res.status(404).json({ 
+                    error: 'Transaction not found or unauthorized' 
+                });
+            }
+
             const transaction = await Transaction.findOneAndUpdate(
                 { 
                     _id: id, 
                     userId,
                 },
-                req.body,
+                { $set: pickTransactionUpdates(req.body) },
                 { new: true, runValidators: true }
             );
 
-            if (!transaction) {
-                return res.status(404).json({ 
-                    error: 'Transaction not found or unauthorized' 
-                });
-            }
+            // Keep the wallet balance in step with the edit (reverse the old effect, apply the new one)
+            await adjustWalletBalance(previous.walletId, userId, -walletEffect(previous));
+            await adjustWalletBalance(transaction.walletId, userId, walletEffect(transaction));
 
             // Invalidate user context cache
             const cacheKey = cacheUtil.generateKey('user_context', userId);
@@ -528,6 +566,9 @@ class TransactionController {
                     error: 'Transaction not found or unauthorized' 
                 });
             }
+
+            // Refund/reverse the wallet effect of the deleted transaction
+            await adjustWalletBalance(transaction.walletId, userId, -walletEffect(transaction));
 
             // Invalidate user context cache
             const cacheKey = cacheUtil.generateKey('user_context', userId);
@@ -628,13 +669,16 @@ class TransactionController {
             }
 
             // Find transactions related to this budget
-            const transactions = await Transaction.find({
+            const budgetTransactions = await Transaction.find({
                 userId: userId,
                 budgetId: budgetId
             })
-            .populate('category')
+            .populate('categoryId')
             .populate('walletId')
-            .sort({ date: -1 });
+            .sort({ date: -1 })
+            .lean();
+            // The schema stores the reference as categoryId; the frontend reads it as category
+            const transactions = budgetTransactions.map(tx => ({ ...tx, category: tx.categoryId }));
 
             res.json({
                 success: true,
@@ -676,7 +720,7 @@ class TransactionController {
             // Find transactions without category
             const transactions = await Transaction.find({
                 userId: userId,
-                category: { $in: [null, undefined, ''] }
+                categoryId: null // matches both null and missing
             })
             .populate('walletId')
             .sort({ date: -1 });
@@ -744,10 +788,19 @@ class TransactionController {
                 });
             }
 
-            // Perform the bulk update
+            // Only non-financial fields may be bulk edited (balances are tied to amount/type/wallet)
+            const safeUpdates = pickTransactionUpdates(updateData, BULK_UPDATABLE_FIELDS);
+            if (Object.keys(safeUpdates).length === 0) {
+                return res.status(400).json({ 
+                    error: 'Invalid update data',
+                    details: 'No updatable fields provided' 
+                });
+            }
+
+            // Perform the bulk update (scoped to the user's own transactions)
             const result = await Transaction.updateMany(
-                { _id: { $in: transactionIds } },
-                updateData
+                { _id: { $in: transactionIds }, userId },
+                { $set: safeUpdates }
             );
 
             // Invalidate user context cache
@@ -805,10 +858,21 @@ class TransactionController {
                 });
             }
 
-            // Perform the bulk delete
+            // Perform the bulk delete (scoped to the user) and reverse the wallet effects
+            const toDelete = await Transaction.find({ _id: { $in: transactionIds }, userId }).lean();
             const result = await Transaction.deleteMany(
-                { _id: { $in: transactionIds } }
+                { _id: { $in: transactionIds }, userId }
             );
+
+            const walletDeltas = new Map();
+            toDelete.forEach(tx => {
+                if (!tx.walletId) return;
+                const key = String(tx.walletId);
+                walletDeltas.set(key, (walletDeltas.get(key) || 0) - walletEffect(tx));
+            });
+            for (const [walletId, delta] of walletDeltas) {
+                await adjustWalletBalance(walletId, userId, delta);
+            }
 
             // Invalidate user context cache
             const cacheKey = cacheUtil.generateKey('user_context', userId);

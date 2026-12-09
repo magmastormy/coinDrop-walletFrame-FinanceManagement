@@ -3,6 +3,12 @@ const BudgetService = require('./budgetService');
 const mongoose = require('mongoose');
 const cacheUtil = require('../utils/cacheUtil');
 
+// The schema stores the reference as `categoryId`; the API/frontend reads it as `category`
+const withCategoryAlias = (transactions) => transactions.map(tx => ({
+    ...tx,
+    category: tx.categoryId
+}));
+
 class TransactionService {
     /**
      * Get transactions by category with optional filters
@@ -14,19 +20,14 @@ class TransactionService {
      * @returns {Promise<Array>} Array of transactions
      */
     static async getTransactionsByCategory(categoryId, options = {}) {
-        const query = { 
-            $or: [
-                { category: categoryId },
-                { subcategory: categoryId }
-            ]
-        };
+        const query = { categoryId };
         
         if (options.startDate) query.date = { $gte: options.startDate };
         if (options.endDate) query.date = { ...query.date, $lte: options.endDate };
         if (options.userId) query.userId = options.userId;
         
         return Transaction.find(query)
-            .populate('category subcategory')
+            .populate('categoryId')
             .sort({ date: -1 });
     }
 
@@ -45,7 +46,7 @@ class TransactionService {
         if (options.endDate) query.date = { ...query.date, $lte: options.endDate };
         
         return Transaction.find(query)
-            .populate('category subcategory')
+            .populate('categoryId')
             .sort({ date: -1 });
     }
 
@@ -93,7 +94,7 @@ class TransactionService {
             { $match: matchStage },
             {
                 $group: {
-                    _id: '$category',
+                    _id: '$categoryId',
                     total: { $sum: '$amount' },
                     count: { $sum: 1 },
                     average: { $avg: '$amount' }
@@ -212,25 +213,26 @@ class TransactionService {
             userId,
             type: 'expense'
         })
-        .populate('category')
+        .populate('categoryId')
         .sort({ date: -1 });
 
-        // Group by amount and category
+        // Group by amount and category (keep the parts on the group; names may contain '-')
         const patterns = {};
         transactions.forEach(tx => {
-            const key = `${tx.category?.name || 'uncategorized'}-${tx.amount}`;
+            const categoryName = tx.categoryId?.name || 'uncategorized';
+            const key = `${categoryName}-${tx.amount}`;
             if (!patterns[key]) {
-                patterns[key] = [];
+                patterns[key] = { category: categoryName, amount: tx.amount, txs: [] };
             }
-            patterns[key].push(tx);
+            patterns[key].txs.push(tx);
         });
 
         // Filter for recurring patterns
-        const recurring = Object.entries(patterns)
-            .filter(([_, txs]) => txs.length >= minOccurrences)
-            .map(([key, txs]) => ({
-                category: key.split('-')[0],
-                amount: parseFloat(key.split('-')[1]),
+        const recurring = Object.values(patterns)
+            .filter(({ txs }) => txs.length >= minOccurrences)
+            .map(({ category, amount, txs }) => ({
+                category,
+                amount,
                 occurrences: txs.length,
                 lastOccurrence: txs[0].date,
                 averageDaysBetween: this.calculateAverageDaysBetween(txs)
@@ -297,7 +299,7 @@ class TransactionService {
 
         // Add optional filters
         if (type) query.type = type;
-        if (category) query.category = category;
+        if (category) query.categoryId = category;
         if (walletId) query.walletId = walletId;
 
         // Build sort object
@@ -305,12 +307,13 @@ class TransactionService {
         sortObject[sortBy] = sortOrder === 'asc' ? 1 : -1;
 
         // Use lean() for better performance with large datasets
-        const transactions = await Transaction.find(query)
-            .populate('category walletId budgetId', 'name balance amount') // Select only necessary fields
+        const rawTransactions = await Transaction.find(query)
+            .populate('categoryId walletId budgetId', 'name balance amount') // Select only necessary fields
             .sort(sortObject)
             .limit(limitNum)
             .skip((pageNum - 1) * limitNum)
             .lean(); // Return plain JavaScript objects instead of Mongoose documents
+        const transactions = withCategoryAlias(rawTransactions);
 
         // Use countDocuments with the same query for accurate pagination
         const count = await Transaction.countDocuments(query);
@@ -354,7 +357,7 @@ class TransactionService {
 
         // Add filters
         if (type) query.type = type;
-        if (category) query.category = category;
+        if (category) query.categoryId = category;
         if (walletId) query.walletId = walletId;
         
         if (startDate && endDate) {
@@ -365,9 +368,9 @@ class TransactionService {
         }
 
         if (minAmount !== undefined || maxAmount !== undefined) {
-            query.amountDecrypted = {};
-            if (minAmount !== undefined) query.amountDecrypted.$gte = parseFloat(minAmount);
-            if (maxAmount !== undefined) query.amountDecrypted.$lte = parseFloat(maxAmount);
+            query.amount = {};
+            if (minAmount !== undefined) query.amount.$gte = parseFloat(minAmount);
+            if (maxAmount !== undefined) query.amount.$lte = parseFloat(maxAmount);
         }
 
         // Build sort object
@@ -375,12 +378,13 @@ class TransactionService {
         sortObject[sortBy] = sortOrder === 'asc' ? 1 : -1;
 
         // Use lean() for better performance
-        const transactions = await Transaction.find(query)
-            .populate('category walletId budgetId', 'name balance amount')
+        const rawTransactions = await Transaction.find(query)
+            .populate('categoryId walletId budgetId', 'name balance amount')
             .sort(sortObject)
             .limit(limitNum)
             .skip((pageNum - 1) * limitNum)
             .lean();
+        const transactions = withCategoryAlias(rawTransactions);
 
         const count = await Transaction.countDocuments(query);
 

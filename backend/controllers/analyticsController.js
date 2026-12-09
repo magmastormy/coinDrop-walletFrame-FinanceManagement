@@ -196,13 +196,21 @@ class AnalyticsController {
                 },
                 {
                     $group: {
-                        _id: '$category',
+                        _id: '$categoryId',
                         value: { $sum: '$amount' }
                     }
                 },
                 {
+                    $lookup: {
+                        from: 'categories',
+                        localField: '_id',
+                        foreignField: '_id',
+                        as: 'categoryInfo'
+                    }
+                },
+                {
                     $project: {
-                        name: '$_id',
+                        name: { $ifNull: [{ $arrayElemAt: ['$categoryInfo.name', 0] }, 'Uncategorized'] },
                         value: 1,
                         _id: 0
                     }

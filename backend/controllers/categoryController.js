@@ -260,14 +260,14 @@ class CategoryController {
             const stats = await Transaction.aggregate([
                 {
                     $match: {
-                        category: { $in: categoryIds },
+                        categoryId: { $in: categoryIds },
                         userId
                     }
                 },
                 {
                     $group: {
                         _id: {
-                            category: '$category',
+                            category: '$categoryId',
                             month: { $month: '$date' },
                             year: { $year: '$date' }
                         },
@@ -664,7 +664,7 @@ class CategoryController {
             }
 
             // Check if category is used in any transactions
-            const transactions = await Transaction.find({ category: id, userId });
+            const transactions = await Transaction.find({ categoryId: id, userId });
             if (transactions.length > 0) {
                 return res.status(400).json({
                     error: 'Cannot delete category',
@@ -753,7 +753,7 @@ class CategoryController {
                     _id: { $in: transactionIds }, 
                     userId 
                 },
-                { category: categoryId }
+                { categoryId }
             );
 
             res.json({ 
