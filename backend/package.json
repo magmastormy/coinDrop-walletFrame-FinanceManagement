@@ -11,10 +11,7 @@
     "dev": "nodemon server.js"
   },
   "jest": {
-    "moduleNameMapper": {
-      "^supertest$": "<rootDir>/tests/mocks/supertest.js",
-      "^node-mocks-http$": "<rootDir>/tests/mocks/node-mocks-http.js"
-    }
+    "testEnvironment": "node"
   },
   "keywords": [],
   "author": "",
