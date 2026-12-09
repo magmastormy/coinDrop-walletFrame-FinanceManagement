@@ -367,7 +367,7 @@ class QueryOptimizer {
      * Optimize aggregation pipeline
      */
     optimizeAggregation(pipeline, options = {}) {
-        const optimizedPipeline = [...pipeline];
+        let optimizedPipeline = [...pipeline];
 
         // Move $match stages to the beginning
         const matchStages = optimizedPipeline.filter(stage => stage.$match);

@@ -8,6 +8,7 @@
  */
 
 const mongoose = require('mongoose');
+const logger = require('../utils/logger');
 
 /**
  * Permission schema for individual permissions
