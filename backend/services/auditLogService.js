@@ -115,7 +115,6 @@ AuditLogSchema.index({ timestamp: -1 });
 AuditLogSchema.index({ 'actor.userId': 1, timestamp: -1 });
 AuditLogSchema.index({ 'target.integrationId': 1, timestamp: -1 });
 AuditLogSchema.index({ action: 1, timestamp: -1 });
-AuditLogSchema.index({ entryId: 1 });
 AuditLogSchema.index({ previousHash: 1 });
 
 const IntegrationAuditLog = mongoose.model('IntegrationAuditLog', AuditLogSchema);

@@ -23,8 +23,6 @@ const categoryAIPatternSchema = new mongoose.Schema({
   }
 });
 
-// Index for faster lookups
-categoryAIPatternSchema.index({ description: 1 });
 
 // Update timestamp on save
 categoryAIPatternSchema.pre('save', function(next) {

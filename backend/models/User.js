@@ -242,8 +242,6 @@ UserSchema.virtual('decryptedPhone').get(function() {
 });
 
 // Indexes for performance
-UserSchema.index({ email: 1 });
-UserSchema.index({ username: 1 });
 UserSchema.index({ role: 1 });
 UserSchema.index({ isVerified: 1 });
 UserSchema.index({ lastLogin: -1 });
