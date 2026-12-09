@@ -1,5 +1,6 @@
 import React from 'react';
 import { motion } from 'framer-motion';
+import Card from '../ui/Card';
 import TransactionCard from '../Transaction/transactionCard';
 import { cn } from '../../lib/utils';
 

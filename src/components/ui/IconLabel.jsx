@@ -27,9 +27,7 @@ const IconLabel = ({
       variantClasses[variant],
       className
     )}>
-      {React.cloneElement(icon, {
-        className: 'w-4 h-4'
-      })}
+      <Icon className="w-4 h-4" />
       <span>{label}</span>
     </div>
   );

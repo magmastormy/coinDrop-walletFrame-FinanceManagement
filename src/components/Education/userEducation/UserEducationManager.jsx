@@ -125,8 +125,8 @@ const UserEducationManager = () => {
             const isValidBDate = bDate && !isNaN(bDate.getTime());
             
             if (!isValidADate && !isValidBDate) return 0;
-            if (!isValidADate) return sortConfig.direction === 'asc' ? 1 : -1;
-            if (!isValidBDate) return sortConfig.direction === 'asc' ? -1 : 1;
+            if (!isValidADate) return 1;
+            if (!isValidBDate) return -1;
             
             return bDate.getTime() - aDate.getTime();
         } else if (sortBy === 'oldest') {
@@ -138,8 +138,8 @@ const UserEducationManager = () => {
             const isValidBDate = bDate && !isNaN(bDate.getTime());
             
             if (!isValidADate && !isValidBDate) return 0;
-            if (!isValidADate) return sortConfig.direction === 'asc' ? -1 : 1;
-            if (!isValidBDate) return sortConfig.direction === 'asc' ? 1 : -1;
+            if (!isValidADate) return 1;
+            if (!isValidBDate) return -1;
             
             return aDate.getTime() - bDate.getTime();
         } else if (sortBy === 'popular') {

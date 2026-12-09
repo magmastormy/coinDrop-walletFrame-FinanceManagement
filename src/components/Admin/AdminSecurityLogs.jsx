@@ -221,14 +221,14 @@ const AdminSecurityLogs = () => {
           </table>
         </div>
 
-        {filteredLogs.length > 0 && (
+        {securityLogs.length > 0 && (
           <div className="flex items-center justify-between border-t border-outline-variant/5 bg-surface-container px-6 py-4">
             <p className="text-xs text-on-tertiary-container font-medium">
               Showing <span className="text-on-surface">
                 {(currentPage - 1) * logsPerPage + 1}
               </span>-<span className="text-on-surface">
-                {Math.min(currentPage * logsPerPage, filteredLogs.length)}
-              </span> of <span className="text-on-surface">{filteredLogs.length}</span> events
+                {Math.min(currentPage * logsPerPage, securityLogs.length)}
+              </span> of <span className="text-on-surface">{securityLogs.length}</span> events
             </p>
             <div className="flex gap-2">
               <button
