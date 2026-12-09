@@ -1,6 +1,6 @@
 const geoip = require('geoip-lite');
 const logger = require('../utils/logger');
-const { ForbiddenError } = require('../utils/errorClasses');
+const { AuthorizationError: ForbiddenError } = require('../utils/errorClasses');
 
 /**
  * IP Whitelisting and Geo-Restriction Middleware

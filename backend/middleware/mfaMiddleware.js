@@ -1,7 +1,29 @@
 const speakeasy = require('speakeasy');
 const User = require('../models/User');
 const logger = require('../utils/logger');
-const { UnauthorizedError, ForbiddenError } = require('../utils/errorClasses');
+const { AuthenticationError, AuthorizationError } = require('../utils/errorClasses');
+
+// errorClasses exposes AuthenticationError (401) / AuthorizationError (403); keep the optional
+// detail payload (e.g. code: 'MFA_REQUIRED') so clients can still tell why the request was rejected
+class UnauthorizedError extends AuthenticationError {
+  constructor(message, details) {
+    super(message);
+    if (details) {
+      this.details = details;
+      if (details.code) this.code = details.code;
+    }
+  }
+}
+
+class ForbiddenError extends AuthorizationError {
+  constructor(message, details) {
+    super(message);
+    if (details) {
+      this.details = details;
+      if (details.code) this.code = details.code;
+    }
+  }
+}
 
 /**
  * MFA Verification Middleware
