@@ -8,6 +8,28 @@ const Wallet = require('../models/Wallet');
 const { getAuthenticatedUserId } = require('../utils/authUser');
 const cacheUtil = require('../utils/cacheUtil');
 
+// Fields a client may set; spent/committed/isActive/userId are managed by the server
+const BUDGET_WRITABLE_FIELDS = ['name', 'type', 'period', 'startDate', 'endDate', 'walletId', 'includeSubcategories', 'automation', 'category'];
+const pickBudgetFields = (body = {}) => {
+    const picked = {};
+    BUDGET_WRITABLE_FIELDS.forEach(field => {
+        if (body[field] !== undefined) {
+            picked[field] = body[field];
+        }
+    });
+    if (picked.category === undefined && body.categoryId !== undefined) {
+        picked.category = body.categoryId;
+    }
+    if (body.amount !== undefined) {
+        picked.amount = body.amount;
+    }
+    // rollover.amount is calculated by the server; only the enabled flag is client-controlled
+    if (body.rollover && body.rollover.enabled !== undefined) {
+        picked['rollover.enabled'] = Boolean(body.rollover.enabled);
+    }
+    return picked;
+};
+
 /**
  * Budget Controller
  * Handles budget-related operations including creation, retrieval, updating, and deletion
@@ -71,7 +93,7 @@ class BudgetController {
             }
 
             const budgetData = {
-                ...req.body,
+                ...pickBudgetFields(req.body),
                 userId: userId,
                 category: normalizedCategoryId,
                 amount: numericAmount,
@@ -213,7 +235,7 @@ class BudgetController {
 
             const budget = await Budget.findOneAndUpdate(
                 { _id: id, userId: userId },
-                req.body,
+                { $set: pickBudgetFields(req.body) },
                 { new: true, runValidators: true }
             ).populate('category');
 
@@ -480,30 +502,30 @@ class BudgetController {
 
             const renewedBudgets = [];
             
+            const now = new Date();
+            
             for (const budget of budgets) {
-                // Calculate next period start and end dates
-                const now = new Date();
-                const nextStartDate = new Date(budget.startDate);
-                const nextEndDate = new Date(budget.endDate || now);
+                // Only renew budgets whose period has finished (a budget without an end date never expires)
+                if (!budget.endDate || new Date(budget.endDate) > now) {
+                    continue;
+                }
+
+                // The next period starts the day after the previous one ended
+                const nextStartDate = new Date(budget.endDate);
+                nextStartDate.setDate(nextStartDate.getDate() + 1);
+                const nextEndDate = new Date(nextStartDate);
                 
-                // Determine next period based on budget period
+                // Determine the end of the next period based on the budget period
                 switch (budget.period) {
                     case 'daily':
-                        nextStartDate.setDate(nextEndDate.getDate() + 1);
-                        nextEndDate.setDate(nextEndDate.getDate() + 1);
                         break;
                     case 'weekly':
-                        nextStartDate.setDate(nextEndDate.getDate() + 1);
-                        nextEndDate.setDate(nextEndDate.getDate() + 7);
+                        nextEndDate.setDate(nextEndDate.getDate() + 6);
                         break;
                     case 'monthly':
-                        nextStartDate.setMonth(nextEndDate.getMonth() + 1);
-                        nextEndDate.setMonth(nextEndDate.getMonth() + 1);
-                        nextEndDate.setDate(0); // Last day of month
+                        nextEndDate.setMonth(nextEndDate.getMonth() + 1, 0); // Last day of month
                         break;
                     case 'yearly':
-                        nextStartDate.setFullYear(nextEndDate.getFullYear() + 1);
-                        nextEndDate.setFullYear(nextEndDate.getFullYear() + 1);
                         nextEndDate.setMonth(11, 31); // Last day of year
                         break;
                 }
@@ -529,6 +551,10 @@ class BudgetController {
 
                 await newBudget.save();
                 renewedBudgets.push(newBudget);
+
+                // Retire the old budget so the next renewal doesn't duplicate it
+                budget.isActive = false;
+                await budget.save();
             }
 
             // Invalidate user context cache

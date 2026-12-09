@@ -141,6 +141,17 @@ const authMiddleware = async (req, res, next) => {
             }
         }
 
+        // Refresh tokens are only valid at the refresh endpoint; accepting them here would turn
+        // a 7-day refresh token into a 7-day access token (they share the signing secret by default)
+        if (decoded.type === 'refresh') {
+            logger.warnWithMetadata('Authentication failed: Refresh token used as access token', {
+                requestId,
+                clientIp,
+                path: req.path
+            });
+            throw new AuthenticationError('Invalid token');
+        }
+
         const userId = decoded.userId || decoded._id || decoded.id;
         const tokenJti = decoded.jti;
 
@@ -279,6 +290,14 @@ const optionalTokenMiddleware = async (req, res, next) => {
                 errorType: jwtError.name
             });
 
+            req.user = null;
+            req.tokenJti = null;
+            req.authUserId = null;
+            return next();
+        }
+
+        // Refresh tokens are not valid for API access (see authMiddleware)
+        if (decoded.type === 'refresh') {
             req.user = null;
             req.tokenJti = null;
             req.authUserId = null;
