@@ -43,7 +43,7 @@ const UserSchema = new mongoose.Schema({
         validate: {
             validator: function(password) {
                 if (!password) return true;
-                return /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/.test(password);
+                return /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&_])[A-Za-z\d@$!%*?&_]{8,}$/.test(password);
             },
             message: 'Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character'
         },

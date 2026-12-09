@@ -1,6 +1,6 @@
-const logger = require('../utils/logger');
-
 #!/usr/bin/env node
+
+const logger = require('../utils/logger');
 
 const { execSync } = require('child_process');
 const fs = require('fs');
