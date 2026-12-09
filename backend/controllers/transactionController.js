@@ -557,7 +557,7 @@ class TransactionController {
             const userId = getAuthenticatedUserId(req);
 
             const stats = await Transaction.aggregate([
-                { $match: { userId: mongoose.Types.ObjectId(userId) } },
+                { $match: { userId: new mongoose.Types.ObjectId(userId) } },
                 {
                     $group: {
                         _id: '$type',

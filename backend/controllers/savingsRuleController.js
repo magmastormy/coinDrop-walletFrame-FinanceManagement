@@ -216,13 +216,13 @@ class SavingsRuleController {
             
             // Validate source wallet
             const wallet = await Wallet.findById(sourceWalletId);
-            if (!wallet || wallet.userId.toString() !== userId) {
+            if (!wallet || wallet.userId.toString() !== String(userId)) {
                 return res.status(404).json({ error: 'Source wallet not found' });
             }
             
             // Validate target savings account
             const savingsAccount = await SavingsAccount.findById(targetAccountId);
-            if (!savingsAccount || savingsAccount.userId.toString() !== userId) {
+            if (!savingsAccount || savingsAccount.userId.toString() !== String(userId)) {
                 return res.status(404).json({ error: 'Target savings account not found' });
             }
             

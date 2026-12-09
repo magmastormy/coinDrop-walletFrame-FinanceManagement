@@ -13,7 +13,7 @@ class AnalyticsController {
             const [walletData, expenseData] = await Promise.all([
                 Wallet.aggregate([
                     {
-                        $match: { userId: mongoose.Types.ObjectId(userId) }
+                        $match: { userId: new mongoose.Types.ObjectId(userId), isActive: true }
                     },
                     {
                         $group: {
@@ -25,7 +25,7 @@ class AnalyticsController {
                 Transaction.aggregate([
                     {
                         $match: {
-                            userId: mongoose.Types.ObjectId(userId),
+                            userId: new mongoose.Types.ObjectId(userId),
                             type: 'expense'
                         }
                     },
@@ -75,7 +75,7 @@ class AnalyticsController {
             const [incomeData] = await Transaction.aggregate([
                 {
                     $match: {
-                        userId: mongoose.Types.ObjectId(userId),
+                        userId: new mongoose.Types.ObjectId(userId),
                         type: 'income',
                         date: { $gte: new Date(new Date().setDate(1)) }
                     }
@@ -132,7 +132,7 @@ class AnalyticsController {
             const trends = await Transaction.aggregate([
                 {
                     $match: {
-                        userId: mongoose.Types.ObjectId(userId),
+                        userId: new mongoose.Types.ObjectId(userId),
                         type: 'expense',
                         date: { $gte: startDate }
                     }
@@ -189,7 +189,7 @@ class AnalyticsController {
             const breakdown = await Transaction.aggregate([
                 {
                     $match: {
-                        userId: mongoose.Types.ObjectId(userId),
+                        userId: new mongoose.Types.ObjectId(userId),
                         type: 'expense',
                         date: { $gte: startDate }
                     }
@@ -232,7 +232,7 @@ class AnalyticsController {
             const progress = await Transaction.aggregate([
                 {
                     $match: {
-                        userId: mongoose.Types.ObjectId(userId),
+                        userId: new mongoose.Types.ObjectId(userId),
                         date: { $gte: startDate }
                     }
                 },

@@ -401,22 +401,6 @@ router.get(
 );
 
 /**
- * @route   GET /transactions/:id
- * @desc    Get detailed transaction information
- * @access  Admin only
- */
-router.get(
-    '/transactions/:id',
-    authMiddleware,
-    isAdmin,
-    sanitizationMiddleware,
-    adminRateLimiter,
-    validateTransactionId,
-    handleValidationErrors,
-    adminController.getTransactionDetails
-);
-
-/**
  * @route   GET /transactions/statistics
  * @desc    Get transaction statistics
  * @access  Admin only
@@ -430,6 +414,22 @@ router.get(
     validateDateRange,
     handleValidationErrors,
     adminController.getTransactionStatistics
+);
+
+/**
+ * @route   GET /transactions/:id
+ * @desc    Get detailed transaction information
+ * @access  Admin only
+ */
+router.get(
+    '/transactions/:id',
+    authMiddleware,
+    isAdmin,
+    sanitizationMiddleware,
+    adminRateLimiter,
+    validateTransactionId,
+    handleValidationErrors,
+    adminController.getTransactionDetails
 );
 
 /**

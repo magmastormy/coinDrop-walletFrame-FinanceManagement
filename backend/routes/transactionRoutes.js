@@ -19,6 +19,8 @@ router.use(antiFraudMiddleware);
 // Transaction Routes
 router.post('/', sanitizationMiddleware, fieldFilters.transactionCreate, createTransactionValidation, validationMiddleware, TransactionController.createTransaction);
 router.get('/', sanitizationMiddleware, fieldFilters.transactionQuery, transactionQueryValidation, validationMiddleware, TransactionController.getUserTransactions);
+// Static routes must be registered before '/:id' so they aren't captured as an id
+router.patch('/bulk-update', sanitizationMiddleware, fieldFilters.transactionUpdate, TransactionController.bulkUpdateTransactions);
 // Support both PATCH and PUT for transaction updates
 router.patch('/:id', sanitizationMiddleware, fieldFilters.transactionUpdate, updateTransactionValidation, validationMiddleware, TransactionController.updateTransaction);
 router.put('/:id', sanitizationMiddleware, fieldFilters.transactionUpdate, updateTransactionValidation, validationMiddleware, TransactionController.updateTransaction); // Added PUT route
@@ -27,7 +29,6 @@ router.get('/stats', sanitizationMiddleware, fieldFilters.transactionQuery, Tran
 router.get('/budget/:budgetId', sanitizationMiddleware, TransactionController.getTransactionsByBudget);
 router.get('/status/:jobId', sanitizationMiddleware, TransactionController.getTransactionStatus);
 router.get('/uncategorized', sanitizationMiddleware, TransactionController.getUncategorizedTransactions);
-router.patch('/bulk-update', sanitizationMiddleware, fieldFilters.transactionUpdate, TransactionController.bulkUpdateTransactions);
 router.post('/bulk-delete', sanitizationMiddleware, TransactionController.bulkDeleteTransactions);
 
 module.exports = router;

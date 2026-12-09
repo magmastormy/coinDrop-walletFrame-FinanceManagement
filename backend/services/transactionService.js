@@ -81,7 +81,7 @@ class TransactionService {
         }
 
         const matchStage = {
-            userId: mongoose.Types.ObjectId(userId),
+            userId: new mongoose.Types.ObjectId(userId),
             type: 'expense',
             date: {
                 $gte: new Date(startDate),
@@ -152,7 +152,7 @@ class TransactionService {
         const trends = await Transaction.aggregate([
             {
                 $match: {
-                    userId: mongoose.Types.ObjectId(userId),
+                    userId: new mongoose.Types.ObjectId(userId),
                     type: 'expense',
                     date: { $gte: startDate }
                 }

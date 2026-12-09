@@ -52,7 +52,8 @@ class BudgetController {
 
             const wallet = await Wallet.findOne({
                 _id: walletId,
-                userId: userId
+                userId: userId,
+                isActive: true
             });
 
             if(!wallet) {

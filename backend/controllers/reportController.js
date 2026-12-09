@@ -50,7 +50,7 @@ class ReportController {
                 if (isDev) logger.debug('Fetching data for report...');
                 const [transactions, wallets, budgets] = await Promise.all([
                     Transaction.find({ userId }),
-                    Wallet.find({ userId }),
+                    Wallet.find({ userId, isActive: true }),
                     Budget.find({ userId })
                 ]);
                 
@@ -120,7 +120,7 @@ class ReportController {
             // Fetch all necessary data
             const [transactions, wallets, budgets] = await Promise.all([
                 Transaction.find({ userId }),
-                Wallet.find({ userId }),
+                Wallet.find({ userId, isActive: true }),
                 Budget.find({ userId })
             ]);
             

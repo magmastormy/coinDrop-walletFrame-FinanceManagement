@@ -143,7 +143,7 @@ const findRecurringExpenses = (transactions) => {
 
 const calculateNetWorth = async (userId) => {
     // Fetch all wallets for the user
-    const wallets = await Wallet.find({ userId });
+    const wallets = await Wallet.find({ userId, isActive: true });
     
     // Calculate total assets
     const total = wallets.reduce((sum, wallet) => sum + wallet.balance, 0);

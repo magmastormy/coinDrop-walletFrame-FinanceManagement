@@ -19,7 +19,7 @@ class ZhipuAIContextService {
    */
   async getUserFinancialContext(userId) {
     try {
-      const wallets = await Wallet.find({ userId });
+      const wallets = await Wallet.find({ userId, isActive: true });
       const total = wallets.reduce((sum, w) => sum + w.balance, 0);
       const liquid = wallets
         .filter(w => ['checking', 'savings'].includes(w.type))
