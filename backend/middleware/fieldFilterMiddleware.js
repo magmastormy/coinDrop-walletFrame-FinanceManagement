@@ -38,8 +38,15 @@ const ALLOWED_FIELDS = {
   },
   // Savings Goal fields
   savingsGoal: {
-    create: ['name', 'targetAmount', 'currentAmount', 'targetDate', 'category', 'color', 'icon'],
-    update: ['name', 'targetAmount', 'currentAmount', 'targetDate', 'category', 'color', 'icon'],
+    create: ['name', 'targetAmount', 'deadline', 'description', 'targetDate', 'category', 'color', 'icon'],
+    update: ['name', 'targetAmount', 'deadline', 'description', 'targetDate', 'category', 'color', 'icon'],
+    contribute: ['amount', 'sourceType', 'sourceId', 'walletId', 'date', 'operationId'],
+    query: ['page', 'limit', 'search', 'sortBy', 'sortOrder']
+  },
+  // Education fields
+  education: {
+    create: ['title', 'details', 'images', 'featuredImage'],
+    update: ['title', 'details', 'category', 'images', 'featuredImage'],
     query: ['page', 'limit', 'search', 'sortBy', 'sortOrder']
   },
   // User profile fields
@@ -159,7 +166,13 @@ const fieldFilters = {
   // Savings Goals
   savingsGoalCreate: createFieldFilter('savingsGoal', 'create'),
   savingsGoalUpdate: createFieldFilter('savingsGoal', 'update'),
+  savingsGoalContribute: createFieldFilter('savingsGoal', 'contribute'),
   savingsGoalQuery: createFieldFilter('savingsGoal', 'query'),
+
+  // Education
+  educationCreate: createFieldFilter('education', 'create'),
+  educationUpdate: createFieldFilter('education', 'update'),
+  educationQuery: createFieldFilter('education', 'query'),
   
   // User Profile
   userProfileUpdate: createFieldFilter('userProfile', 'update'),

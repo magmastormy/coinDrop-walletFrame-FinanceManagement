@@ -20,28 +20,32 @@ const SavingsAccountSchema = new mongoose.Schema({
         default: true
     },
     automation: {
+        enabled: {
+            type: Boolean,
+            default: false
+        },
         type: {
             type: String,
             enum: ['fixed', 'percentage'],
-            required: true
+            default: 'fixed'
         },
         amount: {
             type: Number,
-            required: function() {
-                return this.type === 'fixed';
-            }
+            min: 0,
+            default: 0
         },
         percentage: {
             type: Number,
-            required: function() {
-                return this.type === 'percentage';
-            }
+            min: 0,
+            max: 100,
+            default: 0
         },
         frequency: {
             type: String,
             enum: ['monthly', 'weekly'],
-            required: true
-        }
+            default: 'weekly'
+        },
+        nextExecutionDate: Date
     }
 }, {
     timestamps: true

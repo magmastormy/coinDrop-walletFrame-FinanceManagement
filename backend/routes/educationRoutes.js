@@ -45,11 +45,11 @@ const educationValidation = [
 router.use(authMiddleware);
 router.use(sanitizationMiddleware);
 
-router.post('/', fieldFilters.savingsGoalCreate, educationValidation, validationMiddleware, EducationController.createEducation);
-router.get('/', fieldFilters.savingsGoalQuery, EducationController.getEducations);
-router.get('/user', fieldFilters.savingsGoalQuery, EducationController.getUserEducations);
+router.post('/', fieldFilters.educationCreate, educationValidation, validationMiddleware, EducationController.createEducation);
+router.get('/', fieldFilters.educationQuery, EducationController.getEducations);
+router.get('/user', fieldFilters.educationQuery, EducationController.getUserEducations);
 router.get('/:id', EducationController.getEducationById);
-router.put('/:id', fieldFilters.savingsGoalUpdate, educationValidation, validationMiddleware, EducationController.updateEducation);
+router.put('/:id', fieldFilters.educationUpdate, educationValidation, validationMiddleware, EducationController.updateEducation);
 router.delete('/:id', EducationController.deleteEducation);
 router.post('/:id/like', EducationController.likeEducation);
 router.post('/:id/comments', body('text').isLength({ min: 1, max: 500 }).withMessage('Comment must be between 1 and 500 characters'), validationMiddleware, EducationController.addComment);

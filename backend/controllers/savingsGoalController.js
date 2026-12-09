@@ -94,7 +94,7 @@ class SavingsGoalController {
                     userId,
                     amount: remainingAmount,
                     type: 'transfer',
-                    category: goalClosureCategory._id,
+                    categoryId: goalClosureCategory._id,
                     description: `Transferred from deleted savings goal: ${savingsGoal.name}`,
                     savingsAccountId: savingsAccount._id,
                     date: new Date(),
@@ -111,7 +111,7 @@ class SavingsGoalController {
                     userId,
                     amount: remainingAmount,
                     type: 'transfer',
-                    category: goalClosureCategory._id,
+                    categoryId: goalClosureCategory._id,
                     description: `Transferred from deleted savings goal: ${savingsGoal.name}`,
                     savingsAccountId: target._id,
                     date: new Date(),
@@ -137,7 +137,7 @@ class SavingsGoalController {
                 userId,
                 amount: remainingAmount,
                 type: 'transfer',
-                category: goalClosureCategory._id,
+                categoryId: goalClosureCategory._id,
                 description: `Transferred from deleted savings goal: ${savingsGoal.name}`,
                 walletId: wallet._id,
                 date: new Date(),
@@ -233,15 +233,12 @@ class SavingsGoalController {
         // Maximum number of retry attempts for transaction
         const MAX_RETRY_ATTEMPTS = 3;
         
-        // Check if we can use transactions (requires replica set)
-        const useTransaction = process.env.MONGODB_REPLICA_SET || false;
-        
         // Function to execute the transaction with retry logic
         const executeTransaction = async () => {
-            const session = useTransaction ? await mongoose.startSession() : null;
-            if (session) {
-                session.startTransaction();
-            }
+            // Null on standalone MongoDB (transactions need a replica set)
+            const session = await startTransactionSession();
+            // Tracks the debit so it can be refunded by hand when there is no transaction to roll back
+            let debit = null;
             
             try {
             const { goalId } = req.params;
@@ -259,6 +256,12 @@ class SavingsGoalController {
             // Validate minimum contribution amount (prevent fractional cents)
             if (numericAmount < 0.01) {
                 throw new Error('Minimum contribution is $0.01');
+            }
+
+            // Make sure the goal exists before any money moves
+            const savingsGoal = await SavingsGoal.findOne({ _id: goalId, userId, isActive: true }).session(session);
+            if (!savingsGoal) {
+                throw new Error('Savings goal not found');
             }
 
             // Find the source (wallet or savings account)
@@ -285,6 +288,7 @@ class SavingsGoalController {
                 if (!sourceUpdate) {
                     throw new Error('Insufficient balance in wallet or wallet not found');
                 }
+                debit = { Model: Wallet, id: sourceId };
                 
                 source = await Wallet.findById(sourceId).session(session);
             } else {
@@ -309,6 +313,7 @@ class SavingsGoalController {
                 if (!sourceUpdate) {
                     throw new Error('Insufficient balance in savings account or account not found');
                 }
+                debit = { Model: SavingsAccount, id: sourceId };
                 
                 source = await SavingsAccount.findById(sourceId).session(session);
             }
@@ -343,15 +348,7 @@ class SavingsGoalController {
                 }
             }
 
-            // Update source balance
-            source.balance -= numericAmount;
-            await source.save({ session });
-
-            // Update savings goal current amount
-            const savingsGoal = await SavingsGoal.findOne({ _id: goalId, userId, isActive: true }).session(session);
-            if (!savingsGoal) {
-                throw new Error('Savings goal not found');
-            }
+            // The source was already debited atomically above, so only the goal needs updating
             savingsGoal.currentAmount += numericAmount;
             await savingsGoal.save({ session });
 
@@ -360,7 +357,7 @@ class SavingsGoalController {
                 userId: userId,
                 type: 'expense',
                 amount: numericAmount,
-                category: categoryId,
+                categoryId: categoryId,
                 description: `Contribution to ${savingsGoal.name} savings goal`,
                 date: new Date(),
                 walletId: sourceType === "wallet" ? source._id : undefined,
@@ -391,6 +388,13 @@ class SavingsGoalController {
                         await session.abortTransaction();
                     } catch (abortError) {
                         logger.error(`[SavingsGoalController - contributeSavingsGoal][${operationId}] Error aborting transaction: ${abortError.message}`);
+                    }
+                } else if (debit) {
+                    // No transaction to roll back, so give the money back by hand
+                    try {
+                        await debit.Model.findByIdAndUpdate(debit.id, { $inc: { balance: Number(req.body.amount) } });
+                    } catch (refundError) {
+                        logger.error(`[SavingsGoalController - contributeSavingsGoal][${operationId}] Error refunding source: ${refundError.message}`);
                     }
                 }
                 throw error; // Rethrow for retry mechanism

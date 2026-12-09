@@ -11,6 +11,7 @@ const savingsAccountValidation = [
         .trim()
         .isLength({ min: 2, max: 50 }).withMessage('Account name must be between 2 and 50 characters'),
     body('type')
+        .optional()
         .isIn(['emergency', 'goal', 'retirement', 'education', 'vacation', 'custom'])
         .withMessage('Invalid account type'),
     body('targetAmount')

@@ -525,6 +525,7 @@ class SavingsAccountController {
                     $inc: { balance: -numericAmount }  // Atomic decrement
                 },
                 { 
+                    new: true,
                     runValidators: true 
                 }
             );
