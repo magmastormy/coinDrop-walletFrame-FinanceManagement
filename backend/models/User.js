@@ -8,11 +8,12 @@ const validator = require('validator');
 const { encrypt, decrypt } = require('../utils/encryption');
 
 const UserSchema = new mongoose.Schema({
+    // No default: a sparse unique index only skips documents where the field is missing.
+    // A stored null is indexed, so a default of null limits the app to ONE non-Clerk user.
     clerkId: {
         type: String,
         unique: true,
-        sparse: true,
-        default: null
+        sparse: true
     },
     username: {
         type: String,

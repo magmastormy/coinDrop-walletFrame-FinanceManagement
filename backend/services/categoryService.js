@@ -6,6 +6,9 @@ const Category = require('../models/Category');
 const CategoryAIModel = require('../ai/categoryAIModel');
 const CategoryAIService = require('../ai/categoryAIService');
 
+// Escape user-provided text before building a RegExp from it (names may contain ( + * ? etc.)
+const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 class CategoryService {
   async initialize() {
     await CategoryAIService.initialize();
@@ -29,7 +32,7 @@ class CategoryService {
 
     // Check if category already exists (case-insensitive)
     const existingCategory = await Category.findOne({ 
-      name: { $regex: new RegExp(`^${selectedCategory.name}$`, 'i') },
+      name: { $regex: new RegExp(`^${escapeRegExp(selectedCategory.name)}$`, 'i') },
       userId 
     });
 
@@ -41,6 +44,7 @@ class CategoryService {
     // Create new category if it doesn't exist
     const newCategory = await Category.create({
       name: selectedCategory.name,
+      type: selectedCategory.type || 'expense',
       userId,
       patterns: [selectedCategory.suggestedPattern]
     });
@@ -50,9 +54,21 @@ class CategoryService {
   }
 
   async handleCategory(categoryData, userId) {
+    // 0. The API sends the selected category as an ID; resolve it within the user's own categories
+    if (typeof categoryData === 'string' || categoryData instanceof mongoose.Types.ObjectId) {
+      if (!mongoose.Types.ObjectId.isValid(categoryData)) {
+        throw new Error('Invalid category ID');
+      }
+      const categoryById = await Category.findOne({ _id: categoryData, userId });
+      if (!categoryById) {
+        throw new Error('Category not found');
+      }
+      return categoryById;
+    }
+
     // 1. Always use existing category if possible
     const existingCategory = await Category.findOne({
-      name: { $regex: new RegExp(`^${categoryData.name}$`, 'i') },
+      name: { $regex: new RegExp(`^${escapeRegExp(categoryData.name)}$`, 'i') },
       userId
     });
 
@@ -62,8 +78,8 @@ class CategoryService {
     if (categoryData.isNew) {
       const newCategory = await Category.create({
         name: categoryData.name.trim(),
-        userId,
-        isSystemGenerated: true
+        type: categoryData.type || 'expense',
+        userId
       });
       return newCategory;
     }
@@ -83,8 +99,8 @@ class CategoryService {
     if (!defaultCategory) {
       defaultCategory = await Category.create({
         name: 'Other',
-        userId,
-        isSystemGenerated: true
+        type: 'expense',
+        userId
       });
     }
 

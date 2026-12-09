@@ -53,10 +53,10 @@ class CategoryAIService {
     }
 
     // Fallback: Uncategorized
-    const uncategorized = await Category.findOne({ name: 'Uncategorized' });
-    const fallbackCategory = uncategorized || await Category.create({ name: 'Uncategorized' });
+    // (categories are per-user and need a type, so the caller creates it for the right user)
+    const fallbackCategory = { name: 'Uncategorized', type: 'expense', isNew: true };
     // Cache the fallback
-    await cacheUtil.set(cacheKey, fallbackCategory.toObject(), 86400); // Cache for 24 hours
+    await cacheUtil.set(cacheKey, fallbackCategory, 86400); // Cache for 24 hours
     return fallbackCategory;
   }
 

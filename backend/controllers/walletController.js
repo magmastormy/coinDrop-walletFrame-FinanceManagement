@@ -7,6 +7,7 @@ const Category = require('../models/Category');
 const Budget = require('../models/Budget');
 const { getAuthenticatedUserId } = require('../utils/authUser');
 const cacheUtil = require('../utils/cacheUtil');
+const { startTransactionSession } = require('../utils/transactionSupport');
 const isDev = process.env.NODE_ENV !== 'production';
 
 // Helper function to conditionally apply session to a query
@@ -165,9 +166,8 @@ class WalletController {
         try {
             // Try to start a MongoDB session for transaction
             try {
-                session = await mongoose.startSession();
-                session.startTransaction();
-                useTransaction = true;
+                session = await startTransactionSession();
+                useTransaction = !!session;
             } catch (sessionError) {
                 // If transactions are not supported (e.g., non-replica set), continue without transaction
                 if (isDev) logger.debug('[WalletController - deleteWallet] Transactions not supported, proceeding without transaction');
@@ -303,6 +303,7 @@ class WalletController {
                             const newCategory = new Category({
                                 userId,
                                 name: "Account Closure",
+                                type: 'income',
                                 description: "Funds from closed accounts"
                             });
                             accountClosureCategory = await saveWithSession(newCategory, session);
@@ -416,9 +417,8 @@ class WalletController {
         try {
             // Try to start a MongoDB session for transaction
             try {
-                session = await mongoose.startSession();
-                session.startTransaction();
-                useTransaction = true;
+                session = await startTransactionSession();
+                useTransaction = !!session;
             } catch (sessionError) {
                 if (isDev) logger.debug('[WalletController - transferBalance] Transactions not supported, proceeding without transaction');
                 useTransaction = false;

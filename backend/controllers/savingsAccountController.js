@@ -217,6 +217,7 @@ class SavingsAccountController {
                         const newCategory = new Category({
                             userId: userObjectId,
                             name: "Account Closure",
+                            type: 'income',
                             description: "Funds from closed accounts"
                         });
                         accountClosureCategory = await newCategory.save({ session });

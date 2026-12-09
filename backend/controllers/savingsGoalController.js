@@ -8,6 +8,7 @@ const Category = require('../models/Category');
 const Transaction = require('../models/Transaction');
 const { getAuthenticatedUserId } = require('../utils/authUser');
 const cacheUtil = require('../utils/cacheUtil');
+const { startTransactionSession } = require('../utils/transactionSupport');
 const isDev = process.env.NODE_ENV !== 'production';
 
 
@@ -75,7 +76,7 @@ class SavingsGoalController {
             if (cat) return cat;
             cat = await Category.findOne({ userId }).session(session);
             if (cat) return cat;
-            return await new Category({ userId, name: 'Goal Closure', description: 'Funds from closed savings goals' }).save({ session });
+            return await new Category({ userId, name: 'Goal Closure', type: 'income', description: 'Funds from closed savings goals' }).save({ session });
         }
 
         // Helper: Transfer funds to a destination
@@ -148,8 +149,7 @@ class SavingsGoalController {
         const attemptDelete = async () => {
             let session = null;
             try {
-                session = await mongoose.startSession();
-                session.startTransaction();
+                session = await startTransactionSession();
                 const { id } = req.params;
                 const { transferToSavingsAccountId, transferToWalletId } = req.body || {};
                 const userId = getAuthenticatedUserId(req);
@@ -176,7 +176,7 @@ class SavingsGoalController {
                     { _id: id, userId: userObjectId, isActive: true },
                     { $set: { isActive: false, currentAmount: 0, deletedAt: new Date(), status: 'deleted' } }
                 ).session(session);
-                await session.commitTransaction();
+                if (session) await session.commitTransaction();
                 
                 // Invalidate user context cache
                 const cacheKey = cacheUtil.generateKey('user_context', userId);
@@ -335,6 +335,7 @@ class SavingsGoalController {
                     const newCategory = new Category({
                         userId: userId,
                         name: "Savings",
+                        type: 'expense',
                         description: "Savings contributions"
                     });
                     const savedCategory = await newCategory.save({ session });
