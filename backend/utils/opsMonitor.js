@@ -61,9 +61,15 @@ const readMemoryPercent = () => {
 /**
  * Express middleware that records request volume, errors and latency for the performance dashboard
  */
+const totals = { requests: 0, errors: 0 };
+
 const requestTracker = (req, res, next) => {
     const startedAt = process.hrtime.bigint();
     res.on('finish', () => {
+        totals.requests++;
+        if (res.statusCode >= 500) {
+            totals.errors++;
+        }
         windowStats.count++;
         windowStats.totalMs += Number(process.hrtime.bigint() - startedAt) / 1e6;
         if (res.statusCode >= 500) {
@@ -163,6 +169,7 @@ module.exports = {
     startMonitor,
     stopMonitor,
     getLatestSample,
+    getTotals: () => ({ ...totals }),
     getHistory,
     getAlerts,
     getThresholds,

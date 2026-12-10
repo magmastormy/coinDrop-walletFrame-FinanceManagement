@@ -99,6 +99,18 @@ const UserSchema = new mongoose.Schema({
             default: Date.now
         }
     }],
+    // Soft delete, authMiddleware rejects users with deletedAt
+    isDeleted: {
+        type: Boolean,
+        default: false
+    },
+    deletedAt: {
+        type: Date
+    },
+    deletedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User'
+    },
     lastLogin: {
         type: Date
     },

@@ -409,7 +409,8 @@ class AuthController {
 
             const user = await User.findOne({ email }).select('+password');
 
-            if (!user) {
+            // Accounts removed by an admin look like accounts that never existed
+            if (!user || user.deletedAt) {
                 logger.warn('Login failed - User not found', {
                     email,
                     ip,

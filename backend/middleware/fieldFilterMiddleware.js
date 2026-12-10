@@ -58,7 +58,7 @@ const ALLOWED_FIELDS = {
   adminUser: {
     create: ['username', 'email', 'password', 'firstName', 'lastName', 'role', 'isVerified'],
     update: ['username', 'email', 'firstName', 'lastName', 'role', 'isVerified', 'profilePicture'],
-    query: ['page', 'limit', 'role', 'isVerified', 'search', 'sortBy', 'sortOrder']
+    query: ['page', 'limit', 'role', 'isVerified', 'search', 'includeDeleted', 'sortBy', 'sortOrder']
   },
   // Report fields
   report: {
