@@ -339,7 +339,7 @@ Additional instructions:
                         error: 'AI Service Timeout',
                         message: 'The AI service is currently experiencing high load. Please try again later.'
                     });
-                } else if (aiError.message.includes('401') || aiError.message.includes('Authentication') || aiError.message.includes('身份验证')) {
+                } else if (/401|authentication|No AI provider|API key|is not set|AI_PROVIDER/i.test(aiError.message) || aiError.message.includes('身份验证')) {
                     return res.status(503).json({
                         error: 'AI Service Authentication Error',
                         message: 'The AI service is currently unavailable. Please try again later.'
@@ -605,7 +605,7 @@ exports.getHealthMetrics = async (req, res, next) => {
             timestamp: new Date().toISOString(),
             services: {
                 database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
-                aiService: 'available'
+                aiService: aiClient.getProviderInfo().configured ? 'configured' : 'not configured'
             },
             metrics: {
                 uptime: process.uptime()
