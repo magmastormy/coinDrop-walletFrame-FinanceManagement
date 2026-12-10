@@ -246,7 +246,7 @@ class EducationController {
             if (!isOwner) {
                 return res.status(403).json({ error: 'Not authorized to delete this comment' });
             }
-            comment.remove();
+            education.comments.pull(comment._id);
             await education.save();
             res.status(200).json(education);
         } catch (error) {

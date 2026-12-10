@@ -9,6 +9,20 @@ const withCategoryAlias = (transactions) => transactions.map(tx => ({
     category: tx.categoryId
 }));
 
+// Only these fields may drive ordering; anything else falls back to the date
+const SORTABLE_FIELDS = ['date', 'amount', 'type', 'description', 'createdAt'];
+const buildSort = (sortBy, sortOrder) => ({
+    [SORTABLE_FIELDS.includes(sortBy) ? sortBy : 'date']: sortOrder === 'asc' ? 1 : -1
+});
+
+// Either end of a date range may be given on its own
+const buildDateRange = (startDate, endDate) => {
+    const range = {};
+    if (startDate) range.$gte = new Date(startDate);
+    if (endDate) range.$lte = new Date(endDate);
+    return Object.keys(range).length > 0 ? range : undefined;
+};
+
 class TransactionService {
     /**
      * Get transactions by category with optional filters
@@ -302,9 +316,7 @@ class TransactionService {
         if (category) query.categoryId = category;
         if (walletId) query.walletId = walletId;
 
-        // Build sort object
-        const sortObject = {};
-        sortObject[sortBy] = sortOrder === 'asc' ? 1 : -1;
+        const sortObject = buildSort(sortBy, sortOrder);
 
         // Use lean() for better performance with large datasets
         const rawTransactions = await Transaction.find(query)
@@ -360,11 +372,9 @@ class TransactionService {
         if (category) query.categoryId = category;
         if (walletId) query.walletId = walletId;
         
-        if (startDate && endDate) {
-            query.date = {
-                $gte: new Date(startDate),
-                $lte: new Date(endDate)
-            };
+        const dateRange = buildDateRange(startDate, endDate);
+        if (dateRange) {
+            query.date = dateRange;
         }
 
         if (minAmount !== undefined || maxAmount !== undefined) {
@@ -373,9 +383,7 @@ class TransactionService {
             if (maxAmount !== undefined) query.amount.$lte = parseFloat(maxAmount);
         }
 
-        // Build sort object
-        const sortObject = {};
-        sortObject[sortBy] = sortOrder === 'asc' ? 1 : -1;
+        const sortObject = buildSort(sortBy, sortOrder);
 
         // Use lean() for better performance
         const rawTransactions = await Transaction.find(query)

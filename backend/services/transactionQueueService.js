@@ -133,7 +133,7 @@ async function processTransactionJob(job) {
                     walletId
                 });
                 if (matchingBudget) {
-                    await matchingBudget.updateTotalSpent(amount, type);
+                    await matchingBudget.updateTotalSpent(parsedAmount, type);
                 }
             } catch (budgetError) {
                 logger.error(`Budget update failed: ${budgetError.message}`);

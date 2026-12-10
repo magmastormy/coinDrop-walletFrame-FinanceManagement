@@ -52,6 +52,84 @@ const adjustWalletBalance = async (walletId, userId, delta) => {
     await Wallet.updateOne({ _id: walletId, userId, isActive: { $ne: false } }, { $inc: { balance: rounded } });
 };
 
+// Mirrors Budget.updateTotalSpent so edits and deletes can undo what creating the transaction added
+const budgetEffect = (budget, tx) => {
+    if (tx.type === 'expense') return tx.amount;
+    if (tx.type === 'income' && budget.type === 'income') return tx.amount;
+    if (tx.type === 'transfer' && budget.type === 'expense') return -tx.amount;
+    return 0;
+};
+
+// direction: 1 applies the transaction to its budget, -1 takes it back out
+const applyBudgetEffect = async (userId, tx, direction) => {
+    if (!tx || !tx.categoryId || !tx.walletId) return;
+    const budget = await Budget.findOne({ userId, category: tx.categoryId, walletId: tx.walletId });
+    if (!budget) return;
+    const effect = budgetEffect(budget, tx) * direction;
+    if (effect === 0) return;
+    budget.spent = Math.max(0, Math.round(((budget.spent || 0) + effect) * 100) / 100);
+    await budget.save();
+};
+
+// Drop the cached views that are derived from a user's transactions
+const invalidateTransactionCaches = async (userId) => {
+    await cacheUtil.del(cacheUtil.generateKey('user_context', userId));
+    await cacheUtil.clearByPattern(`category_spending:${userId}:*`);
+    await cacheUtil.clearByPattern(`monthly_trend:${userId}:*`);
+    await cacheUtil.clearByPattern(`recurring_transactions:${userId}:*`);
+    if (isDev) logger.debug(`[transactionController] Invalidated cache for user ${userId}`);
+};
+
+// A client may only point a transaction at its own wallet and categories
+const checkReferenceOwnership = async (userId, updates) => {
+    if (updates.walletId) {
+        if (!mongoose.Types.ObjectId.isValid(updates.walletId)) {
+            throw ErrorHandler.createError('Invalid wallet ID', 400);
+        }
+        const wallet = await Wallet.findOne({ _id: updates.walletId, userId, isActive: true }).select('_id').lean();
+        if (!wallet) {
+            throw ErrorHandler.createError('Wallet not found', 404);
+        }
+    }
+    if (updates.categoryId) {
+        if (!mongoose.Types.ObjectId.isValid(updates.categoryId)) {
+            throw ErrorHandler.createError('Invalid category ID', 400);
+        }
+        const category = await Category.findOne({ _id: updates.categoryId, userId }).select('_id').lean();
+        if (!category) {
+            throw ErrorHandler.createError('Category not found', 404);
+        }
+    }
+};
+
+// Same overdraft rule the queue applies on create: an edit may not push a wallet below zero
+const checkWalletFunds = async (userId, previous, next) => {
+    const targetId = next.walletId && String(next.walletId);
+    if (!targetId) return;
+    const wallet = await Wallet.findOne({ _id: targetId, userId, isActive: true }).select('balance').lean();
+    if (!wallet) return;
+    const sameWallet = previous.walletId && String(previous.walletId) === targetId;
+    const projected = wallet.balance + (sameWallet ? -walletEffect(previous) : 0) + walletEffect(next);
+    if (projected < -0.005) {
+        throw ErrorHandler.createError('Insufficient funds in wallet for this change', 400);
+    }
+};
+
+// Validate a list of ids from the body: real ids, no duplicates, bounded size
+const MAX_BULK_IDS = 200;
+const parseBulkIds = (ids) => {
+    if (!Array.isArray(ids) || ids.length === 0) {
+        throw ErrorHandler.createError('Must provide an array of transaction IDs', 400);
+    }
+    if (ids.length > MAX_BULK_IDS) {
+        throw ErrorHandler.createError(`Cannot change more than ${MAX_BULK_IDS} transactions at once`, 400);
+    }
+    if (!ids.every(id => typeof id === 'string' && mongoose.Types.ObjectId.isValid(id))) {
+        throw ErrorHandler.createError('Invalid transaction ID in list', 400);
+    }
+    return [...new Set(ids)];
+};
+
 class TransactionController {
     /**
      * Create a new transaction
@@ -420,7 +498,7 @@ class TransactionController {
                 walletId: wallet._id,
                 amount: parsedAmount,
                 type,
-                category: finalCategory._id,
+                categoryId: finalCategory._id,
                 description,
                 date: txDate
             });
@@ -624,30 +702,33 @@ class TransactionController {
                 });
             }
 
+            const updates = pickTransactionUpdates(req.body);
+            await checkReferenceOwnership(userId, updates);
+            await checkWalletFunds(userId, previous, { ...previous, ...updates, amount: updates.amount !== undefined ? parseFloat(updates.amount) : previous.amount });
+
             const transaction = await Transaction.findOneAndUpdate(
-                { 
-                    _id: id, 
+                {
+                    _id: id,
                     userId,
                 },
-                { $set: pickTransactionUpdates(req.body) },
+                { $set: updates },
                 { new: true, runValidators: true }
             );
 
             // Keep the wallet balance in step with the edit (reverse the old effect, apply the new one)
             await adjustWalletBalance(previous.walletId, userId, -walletEffect(previous));
             await adjustWalletBalance(transaction.walletId, userId, walletEffect(transaction));
+            await applyBudgetEffect(userId, previous, -1);
+            await applyBudgetEffect(userId, transaction, 1);
 
-            // Invalidate user context cache
-            const cacheKey = cacheUtil.generateKey('user_context', userId);
-            await cacheUtil.del(cacheKey);
-            if (isDev) logger.debug(`[transactionController] Invalidated cache for user ${userId}`);
+            await invalidateTransactionCaches(userId);
 
             res.json({
                 message: 'Transaction updated successfully',
                 transaction
             });
         } catch (error) {
-            res.status(400).json({
+            res.status(error.statusCode || 400).json({
                 error: 'Transaction update failed',
                 details: error.message
             });
@@ -683,13 +764,11 @@ class TransactionController {
                 });
             }
 
-            // Refund/reverse the wallet effect of the deleted transaction
+            // Refund/reverse the wallet and budget effect of the deleted transaction
             await adjustWalletBalance(transaction.walletId, userId, -walletEffect(transaction));
+            await applyBudgetEffect(userId, transaction, -1);
 
-            // Invalidate user context cache
-            const cacheKey = cacheUtil.generateKey('user_context', userId);
-            await cacheUtil.del(cacheKey);
-            if (isDev) logger.debug(`[transactionController] Invalidated cache for user ${userId}`);
+            await invalidateTransactionCaches(userId);
 
             res.json({
                 message: 'Transaction deleted successfully',
@@ -874,13 +953,16 @@ class TransactionController {
     static async bulkUpdateTransactions(req, res) {
         try {
             const userId = getAuthenticatedUserId(req);
-            const { transactionIds, updateData } = req.body;
+            const { updateData } = req.body;
 
             // Validate input
-            if (!Array.isArray(transactionIds) || transactionIds.length === 0) {
-                return res.status(400).json({ 
+            let transactionIds;
+            try {
+                transactionIds = parseBulkIds(req.body.transactionIds);
+            } catch (idError) {
+                return res.status(400).json({
                     error: 'Invalid transaction IDs',
-                    details: 'Must provide an array of transaction IDs' 
+                    details: idError.message
                 });
             }
 
@@ -913,16 +995,28 @@ class TransactionController {
                 });
             }
 
+            await checkReferenceOwnership(userId, safeUpdates);
+
+            // A category change moves spend between budgets, so take the old effect out first
+            const recategorizing = safeUpdates.categoryId !== undefined;
+            const before = recategorizing
+                ? await Transaction.find({ _id: { $in: transactionIds }, userId }).lean()
+                : [];
+
             // Perform the bulk update (scoped to the user's own transactions)
             const result = await Transaction.updateMany(
                 { _id: { $in: transactionIds }, userId },
                 { $set: safeUpdates }
             );
 
-            // Invalidate user context cache
-            const cacheKey = cacheUtil.generateKey('user_context', userId);
-            await cacheUtil.del(cacheKey);
-            if (isDev) logger.debug(`[transactionController] Invalidated cache for user ${userId}`);
+            if (recategorizing) {
+                for (const tx of before) {
+                    await applyBudgetEffect(userId, tx, -1);
+                    await applyBudgetEffect(userId, { ...tx, categoryId: safeUpdates.categoryId }, 1);
+                }
+            }
+
+            await invalidateTransactionCaches(userId);
 
             res.json({
                 message: 'Bulk update successful',
@@ -935,7 +1029,7 @@ class TransactionController {
                 stack: error.stack,
                 userId: getAuthenticatedUserId(req)
             });
-            res.status(500).json({ 
+            res.status(error.statusCode || 500).json({
                 error: 'Bulk update failed',
                 details: error.message
             });
@@ -951,13 +1045,14 @@ class TransactionController {
     static async bulkDeleteTransactions(req, res) {
         try {
             const userId = getAuthenticatedUserId(req);
-            const { transactionIds } = req.body;
-
             // Validate input
-            if (!Array.isArray(transactionIds) || transactionIds.length === 0) {
-                return res.status(400).json({ 
+            let transactionIds;
+            try {
+                transactionIds = parseBulkIds(req.body.transactionIds);
+            } catch (idError) {
+                return res.status(400).json({
                     error: 'Invalid transaction IDs',
-                    details: 'Must provide an array of transaction IDs' 
+                    details: idError.message
                 });
             }
 
@@ -989,11 +1084,11 @@ class TransactionController {
             for (const [walletId, delta] of walletDeltas) {
                 await adjustWalletBalance(walletId, userId, delta);
             }
+            for (const tx of toDelete) {
+                await applyBudgetEffect(userId, tx, -1);
+            }
 
-            // Invalidate user context cache
-            const cacheKey = cacheUtil.generateKey('user_context', userId);
-            await cacheUtil.del(cacheKey);
-            if (isDev) logger.debug(`[transactionController] Invalidated cache for user ${userId}`);
+            await invalidateTransactionCaches(userId);
 
             res.json({
                 message: 'Bulk delete successful',
