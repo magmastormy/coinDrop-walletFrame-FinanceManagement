@@ -135,6 +135,8 @@ venv/
 # check-import-case.mjs
 data/
 tests/
+!backend/tests/
+!backend/tests/**
 *TEMP%/
 uploadedusers.md
 *.pid

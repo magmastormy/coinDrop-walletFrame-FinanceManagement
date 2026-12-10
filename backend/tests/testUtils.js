@@ -1,20 +1,37 @@
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 
+let memoryServer = null;
+
+// Connects to MONGO_TEST_URI when it is set, otherwise to a throwaway in-memory MongoDB
 const setupTestDB = async () => {
     try {
-        const uri = process.env.MONGO_TEST_URI || 'mongodb://localhost:27017/coinDrop_test';
+        let uri = process.env.MONGO_TEST_URI;
+        if (!uri) {
+            const { MongoMemoryServer } = require('mongodb-memory-server');
+            memoryServer = await MongoMemoryServer.create();
+            uri = memoryServer.getUri();
+        }
         await mongoose.connect(uri, {
-            serverSelectionTimeoutMS: 1500
+            dbName: 'coinDrop_test',
+            serverSelectionTimeoutMS: 5000
         });
     } catch (error) {
         throw new Error(`Test database connection error: ${error.message}`);
     }
 };
 
+const teardownTestDB = async () => {
+    await mongoose.disconnect();
+    if (memoryServer) {
+        await memoryServer.stop();
+        memoryServer = null;
+    }
+};
+
 const generateAuthToken = (userId) => {
     return jwt.sign(
-        { id: userId },
+        { userId: String(userId) },
         process.env.JWT_SECRET || 'test-secret',
         { expiresIn: '1d' }
     );
@@ -22,5 +39,6 @@ const generateAuthToken = (userId) => {
 
 module.exports = {
     setupTestDB,
+    teardownTestDB,
     generateAuthToken
 };
