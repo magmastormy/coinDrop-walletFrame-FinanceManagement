@@ -133,6 +133,8 @@ class ErrorHandler {
             error = handleJWTError(err);
         } else if (err.name === 'TokenExpiredError') {
             error = handleJWTExpiredError();
+        } else if (err.name === 'MulterError') {
+            error = new AppError(err.message, err.code === 'LIMIT_FILE_SIZE' ? 413 : 400, ERROR_CODES.BAD_REQUEST);
         } else if (!(err instanceof AppError)) {
             // Plain errors carrying a 4xx status (roleMiddleware, authUser, body-parser) keep it
             const status = err.status || err.statusCode;

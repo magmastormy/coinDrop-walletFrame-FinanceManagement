@@ -17,13 +17,19 @@ class CryptoService {
     }
 
     async getCryptoPrices(cryptoIds) {
+        const { data } = await this.fetchCryptoPrices(cryptoIds);
+        return data;
+    }
+
+    // source is 'cache', 'live' or 'fallback' so callers can tell real prices from the built-in ones
+    async fetchCryptoPrices(cryptoIds) {
         const cacheKey = `crypto:${cryptoIds.join(',')}`;
         
         try {
             // Try to get from cache first
             const cached = await redisClient.get(cacheKey);
             if (cached) {
-                return cached;
+                return { data: cached, source: 'cache' };
             }
 
             // Fetch from CoinGecko API
@@ -43,7 +49,7 @@ class CryptoService {
             // Cache the result
             await redisClient.set(cacheKey, response.data, this.cacheTTL);
 
-            return response.data;
+            return { data: response.data, source: 'live' };
         } catch (error) {
             logger.error('CoinGecko API error:', error.message);
             
@@ -58,7 +64,7 @@ class CryptoService {
                 }
             });
 
-            return fallbackResponse;
+            return { data: fallbackResponse, source: 'fallback' };
         }
     }
 

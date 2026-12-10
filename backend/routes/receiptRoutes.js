@@ -41,7 +41,9 @@ const upload = multer({
         if (extname && mimetype) {
             return cb(null, true);
         }
-        cb(new Error('Only .png, .jpg, .jpeg and .pdf format allowed!'));
+        const error = new Error('Only .png, .jpg, .jpeg and .pdf format allowed!');
+        error.status = 400;
+        cb(error);
     }
 });
 
@@ -62,7 +64,7 @@ const analyzeReceipt = async (filePath, mimeType) => {
             throw new Error('AI API key not configured. Please set GEMINI_API_KEY or GOOGLE_AI_API_KEY in environment variables.');
         }
         
-        const model = genAI.getGenerativeModel({ model: 'gemini-pro-vision' });
+        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_VISION_MODEL || 'gemini-2.5-flash' });
         
         const prompt = `Analyze this receipt image and extract the following information in JSON format:
 1. totalAmount (number)
@@ -99,7 +101,7 @@ Return ONLY valid JSON, no additional text.`;
         }
         
         const duration = Date.now() - startTime;
-        metricsCollector.recordAICall('gemini-pro-vision', true, duration);
+        metricsCollector.recordAICall('gemini-vision', true, duration);
         
         logger.info('Receipt analyzed successfully', {
             merchant: extractedData.merchant,
@@ -115,7 +117,7 @@ Return ONLY valid JSON, no additional text.`;
         
     } catch (error) {
         const duration = Date.now() - startTime;
-        metricsCollector.recordAICall('gemini-pro-vision', false, duration);
+        metricsCollector.recordAICall('gemini-vision', false, duration);
         
         logger.error('Receipt analysis failed:', error.message);
         throw error;
@@ -144,9 +146,6 @@ router.post('/analyze', authMiddleware, upload.single('receipt'), async (req, re
         // Analyze receipt with AI
         const analysisResult = await analyzeReceipt(req.file.path, req.file.mimetype);
         
-        // Optionally delete file after processing (or move to permanent storage)
-        // await fs.unlink(req.file.path);
-        
         res.json({
             success: true,
             message: 'Receipt analyzed successfully',
@@ -161,6 +160,11 @@ router.post('/analyze', authMiddleware, upload.single('receipt'), async (req, re
             message: 'Failed to analyze receipt',
             details: error.message
         });
+    } finally {
+        // Receipts are personal financial documents, keep them only while they are analysed
+        if (req.file) {
+            await fs.unlink(req.file.path).catch(() => {});
+        }
     }
 });
 
