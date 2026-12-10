@@ -529,7 +529,7 @@ class WalletController {
             // simultaneous transfers cannot both pass the check above and overdraw the wallet
             const debited = await Wallet.findOneAndUpdate(
                 { _id: sourceWallet._id, userId, isActive: { $ne: false }, balance: { $gte: transferAmount } },
-                { $inc: { balance: -transferAmount } },
+                [{ $set: { balance: { $round: [{ $subtract: ['$balance', transferAmount] }, 2] } } }],
                 { new: true, session: session || undefined }
             );
             if (!debited) {
@@ -541,13 +541,13 @@ class WalletController {
             }
             const credited = await Wallet.findOneAndUpdate(
                 { _id: destWallet._id, userId, isActive: { $ne: false } },
-                { $inc: { balance: transferAmount } },
+                [{ $set: { balance: { $round: [{ $add: ['$balance', transferAmount] }, 2] } } }],
                 { new: true, session: session || undefined }
             );
             if (!credited) {
                 // Without a session the debit is already applied; put it back
                 if (!session) {
-                    await Wallet.updateOne({ _id: sourceWallet._id, userId }, { $inc: { balance: transferAmount } });
+                    await Wallet.updateOne({ _id: sourceWallet._id, userId }, [{ $set: { balance: { $round: [{ $add: ['$balance', transferAmount] }, 2] } } }]);
                 }
                 await safeAbort(session);
                 return res.status(404).json({
