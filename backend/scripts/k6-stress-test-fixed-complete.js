@@ -1,4 +1,4 @@
-const logger = require('../utils/logger');
+import logger from './k6-logger.js';
 
 import http from 'k6/http';
 import { check, sleep, group } from 'k6';
