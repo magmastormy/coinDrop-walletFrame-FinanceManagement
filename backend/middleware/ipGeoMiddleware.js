@@ -1,6 +1,7 @@
 const geoip = require('geoip-lite');
 const logger = require('../utils/logger');
 const { AuthorizationError: ForbiddenError } = require('../utils/errorClasses');
+const { normalizeIP, isIPInCIDR } = require('../utils/ipUtils');
 
 /**
  * IP Whitelisting and Geo-Restriction Middleware
@@ -12,6 +13,15 @@ const { AuthorizationError: ForbiddenError } = require('../utils/errorClasses');
 // In-memory cache for geo lookups (reduce external API calls)
 const geoCache = new Map();
 const GEO_CACHE_TTL = 60 * 60 * 1000; // 1 hour
+const GEO_CACHE_MAX = 5000;
+
+// Keep the cache from growing without bound under traffic from many addresses
+const cacheGeo = (key, value) => {
+  if (geoCache.size >= GEO_CACHE_MAX) {
+    geoCache.clear();
+  }
+  geoCache.set(key, value);
+};
 
 /**
  * Get client IP address from request
@@ -19,41 +29,10 @@ const GEO_CACHE_TTL = 60 * 60 * 1000; // 1 hour
  * @returns {string} Client IP address
  */
 const getClientIP = (req) => {
-  // Check for forwarded IP (behind proxy)
-  const forwarded = req.headers['x-forwarded-for'];
-  if (forwarded) {
-    return forwarded.split(',')[0].trim();
-  }
-
-  // Check for real IP header
-  const realIP = req.headers['x-real-ip'];
-  if (realIP) {
-    return realIP;
-  }
-
-  // Fall back to connection remote address
-  return req.connection?.remoteAddress || req.socket?.remoteAddress || null;
-};
-
-/**
- * Check if IP is in CIDR range
- * @param {string} ip - IP address to check
- * @param {string} cidr - CIDR notation (e.g., '192.168.1.0/24')
- * @returns {boolean} Whether IP is in range
- */
-const isIPInCIDR = (ip, cidr) => {
-  const [range, bits = 32] = cidr.split('/');
-  const mask = parseInt(bits);
-
-  const ipParts = ip.split('.').map(Number);
-  const rangeParts = range.split('.').map(Number);
-
-  const ipInt = (ipParts[0] << 24) | (ipParts[1] << 16) | (ipParts[2] << 8) | ipParts[3];
-  const rangeInt = (rangeParts[0] << 24) | (rangeParts[1] << 16) | (rangeParts[2] << 8) | rangeParts[3];
-
-  const maskInt = -1 << (32 - mask);
-
-  return (ipInt & maskInt) === (rangeInt & maskInt);
+  // req.ip already honours the app's `trust proxy` setting, so X-Forwarded-For is only believed
+  // when it was added by a proxy we trust. Reading the header directly would let any client
+  // claim a whitelisted address.
+  return normalizeIP(req.ip || req.socket?.remoteAddress || req.connection?.remoteAddress || null);
 };
 
 /**
@@ -101,7 +80,7 @@ const isVPNOrProxy = async (ip) => {
     const isVPN = isHostingProvider || false;
 
     // Cache result
-    geoCache.set(`vpn:${ip}`, {
+    cacheGeo(`vpn:${ip}`, {
       isVPN,
       timestamp: Date.now()
     });
@@ -138,7 +117,7 @@ const getGeoLocation = (ip) => {
     };
 
     // Cache result
-    geoCache.set(`geo:${ip}`, {
+    cacheGeo(`geo:${ip}`, {
       data,
       timestamp: Date.now()
     });
@@ -402,6 +381,18 @@ const ipRateLimitMiddleware = (options = {}) => {
   } = options;
 
   const requests = new Map();
+
+  // Forget addresses that have been quiet for a full window; the map is otherwise never pruned
+  if (process.env.NODE_ENV !== 'test') {
+    setInterval(() => {
+      const cutoff = Date.now() - windowMs;
+      for (const [ip, stamps] of requests) {
+        if (stamps.length === 0 || stamps[stamps.length - 1] <= cutoff) {
+          requests.delete(ip);
+        }
+      }
+    }, Math.min(windowMs, 10 * 60 * 1000)).unref();
+  }
 
   return (req, res, next) => {
     const clientIP = req.clientIP || getClientIP(req);

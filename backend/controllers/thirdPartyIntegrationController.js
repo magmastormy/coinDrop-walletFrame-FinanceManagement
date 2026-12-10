@@ -28,6 +28,39 @@ const extractMetadata = (req) => ({
   requestId: req.requestId || null
 });
 
+// Fields an admin may change through the generic update endpoint (status has its own endpoint,
+// and flags such as isDeleted or updatedBy are never client-controlled)
+const UPDATABLE_FIELDS = [
+  'type', 'provider', 'name', 'description', 'isEnabled', 'userAccessible', 'config', 'rateLimits',
+  'webhookConfig', 'notes', 'allowedIPs', 'allowedRegions', 'mfaRequired', 'complianceTags', 'dataClassification'
+];
+const SORTABLE_FIELDS = ['createdAt', 'updatedAt', 'name', 'provider', 'type', 'status'];
+
+const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Strip everything secret from an integration before it leaves the server. Credentials are only
+ * ever returned by the MFA-protected viewCredentials endpoint.
+ * @param {Object} integration - Plain integration object
+ * @returns {Object} Safe copy
+ */
+const publicIntegration = (integration) => {
+  if (!integration) return integration;
+  const safe = { ...integration };
+  safe.hasCredentials = Boolean(safe.encryptedCredentials || safe.credentials);
+  delete safe.encryptedCredentials;
+  delete safe.credentials;
+  if (safe.encryptionMetadata) {
+    const { algorithm, keyVersion, encryptedAt } = safe.encryptionMetadata;
+    safe.encryptionMetadata = { algorithm, keyVersion, encryptedAt };
+  }
+  if (safe.webhookConfig) {
+    const { secret, ...webhookConfig } = safe.webhookConfig;
+    safe.webhookConfig = { ...webhookConfig, hasSecret: Boolean(secret) };
+  }
+  return safe;
+};
+
 /**
  * Helper function to build pagination response
  * @param {number} total - Total count
@@ -97,8 +130,6 @@ const thirdPartyIntegrationController = {
 
     try {
       const {
-        page = 1,
-        limit = 10,
         type,
         provider,
         status,
@@ -107,6 +138,8 @@ const thirdPartyIntegrationController = {
         sortBy = 'createdAt',
         sortOrder = 'desc'
       } = req.query;
+      const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+      const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 100);
 
       logger.info('Listing third-party integrations', { adminId, page, limit, type, provider, status });
 
@@ -118,7 +151,7 @@ const thirdPartyIntegrationController = {
       }
 
       if (provider) {
-        filter.provider = { $regex: provider, $options: 'i' };
+        filter.provider = { $regex: escapeRegExp(provider), $options: 'i' };
       }
 
       if (status) {
@@ -135,7 +168,7 @@ const thirdPartyIntegrationController = {
 
       // Build sort object
       const sort = {};
-      sort[sortBy] = sortOrder === 'asc' ? 1 : -1;
+      sort[SORTABLE_FIELDS.includes(sortBy) ? sortBy : 'createdAt'] = sortOrder === 'asc' ? 1 : -1;
 
       // Execute queries in parallel
       const [integrations, totalIntegrations] = await Promise.all([
@@ -160,7 +193,7 @@ const thirdPartyIntegrationController = {
       res.status(200).json({
         success: true,
         data: {
-          integrations,
+          integrations: integrations.map(publicIntegration),
           pagination: buildPagination(totalIntegrations, page, limit)
         },
         message: 'Third-party integrations retrieved successfully'
@@ -216,7 +249,7 @@ const thirdPartyIntegrationController = {
 
       res.status(200).json({
         success: true,
-        data: integration,
+        data: publicIntegration(integration),
         message: 'Third-party integration details retrieved successfully'
       });
     } catch (error) {
@@ -317,7 +350,7 @@ const thirdPartyIntegrationController = {
 
       res.status(201).json({
         success: true,
-        data: newIntegration.toObject(),
+        data: publicIntegration(newIntegration.toObject()),
         message: 'Third-party integration created successfully'
       });
     } catch (error) {
@@ -373,9 +406,9 @@ const thirdPartyIntegrationController = {
       }
 
       // Update fields
-      const updates = req.body;
-      Object.keys(updates).forEach(key => {
-        if (key !== '_id' && key !== 'createdAt' && key !== 'encryptedCredentials' && key !== 'encryptionMetadata') {
+      const updates = req.body || {};
+      UPDATABLE_FIELDS.forEach(key => {
+        if (updates[key] !== undefined) {
           integration[key] = updates[key];
         }
       });
@@ -402,7 +435,7 @@ const thirdPartyIntegrationController = {
 
       res.status(200).json({
         success: true,
-        data: integration.toObject(),
+        data: publicIntegration(integration.toObject()),
         message: 'Third-party integration updated successfully'
       });
     } catch (error) {
@@ -501,19 +534,26 @@ const thirdPartyIntegrationController = {
         throw new NotFoundError('Third-party integration not found', 'THIRD_PARTY_INTEGRATION');
       }
 
-      // Simulate integration test (replace with actual test logic)
+      // No provider-specific client exists yet, so this verifies what can be verified locally:
+      // the stored credentials decrypt, and the integration has a name, type and provider.
+      // It does not call the provider, and says so in the result.
       let testResult;
       let testError;
 
       try {
-        // Here you would implement actual test logic for the specific integration
-        // This is a placeholder for demonstration purposes
-        await new Promise(resolve => setTimeout(resolve, 1000)); // Simulate API call
+        const checkStart = performance.now();
+        if (!integration.type || !integration.provider) {
+          throw new Error('Integration is missing its type or provider');
+        }
+        const credentials = await integration.getCredentials({ userId: adminId, purpose: 'test_integration', skipAudit: true });
+        if (!credentials || Object.keys(credentials).length === 0) {
+          throw new Error('No credentials are stored for this integration');
+        }
         testResult = {
           status: 'success',
-          message: 'Integration test passed',
-          responseTime: '1.0s',
-          details: 'Connection established successfully'
+          message: 'Configuration check passed',
+          responseTime: `${((performance.now() - checkStart) / 1000).toFixed(2)}s`,
+          details: 'Stored credentials decrypt correctly. The provider itself was not contacted.'
         };
 
         // Update integration status and last tested time
@@ -555,10 +595,10 @@ const thirdPartyIntegrationController = {
       res.status(200).json({
         success: true,
         data: {
-          integration: integration.toObject(),
+          integration: publicIntegration(integration.toObject()),
           testResult
         },
-        message: `Third-party integration test ${testResult.status === 'success' ? 'passed' : 'failed'}`
+        message: `Third-party integration configuration check ${testResult.status === 'success' ? 'passed' : 'failed'}`
       });
     } catch (error) {
       logger.error('Error testing third-party integration', { adminId, integrationId: id, error: error.message });
@@ -607,7 +647,9 @@ const thirdPartyIntegrationController = {
     const startTime = performance.now();
     const adminId = req.user?.userId || req.authUserId;
     const { id } = req.params;
-    const { isEnabled, status } = req.body;
+    const { status } = req.body;
+    // The flag may arrive as the string "false"; only a real true enables
+    const isEnabled = req.body.isEnabled === undefined ? undefined : (req.body.isEnabled === true || req.body.isEnabled === 'true');
 
     try {
       logger.info('Updating third-party integration status', { adminId, integrationId: id, isEnabled, status });
@@ -655,7 +697,7 @@ const thirdPartyIntegrationController = {
 
       res.status(200).json({
         success: true,
-        data: integration.toObject(),
+        data: publicIntegration(integration.toObject()),
         message: 'Third-party integration status updated successfully'
       });
     } catch (error) {
