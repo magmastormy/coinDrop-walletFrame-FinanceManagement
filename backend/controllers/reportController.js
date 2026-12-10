@@ -24,7 +24,9 @@ class ReportController {
         try {
             if (isDev) logger.debug('[ReportController] Report generation request received');
             const userId = req.user._id || req.user.userId;
-            const { reportType, format } = req.body;
+            const reportType = req.body.type || req.body.reportType;
+            const format = typeof req.body.format === 'string' ? req.body.format : '';
+            const { startDate, endDate } = req.body;
             
             if (isDev) logger.debug(`[ReportController] Generating report type=${reportType} format=${format}`);
             
@@ -48,8 +50,15 @@ class ReportController {
                 
                 // Fetch data
                 if (isDev) logger.debug('Fetching data for report...');
+                const transactionQuery = { userId };
+                if (startDate || endDate) {
+                    transactionQuery.date = {};
+                    if (startDate) transactionQuery.date.$gte = new Date(startDate);
+                    if (endDate) transactionQuery.date.$lte = new Date(endDate);
+                }
+
                 const [transactions, wallets, budgets] = await Promise.all([
-                    Transaction.find({ userId }),
+                    Transaction.find(transactionQuery),
                     Wallet.find({ userId, isActive: true }),
                     Budget.find({ userId })
                 ]);
@@ -57,7 +66,7 @@ class ReportController {
                 if (isDev) logger.debug(`Data fetched: ${transactions.length} transactions, ${wallets.length} wallets, ${budgets.length} budgets`);
                 
                 // Calculate analytics
-                const analytics = await this.calculateAnalytics(transactions, wallets, budgets);
+                const analytics = await this.calculateAnalytics(transactions, wallets, budgets, Boolean(startDate || endDate));
                 
                 if (isDev) logger.debug('Analytics calculated:', analytics);
                 
@@ -79,7 +88,7 @@ class ReportController {
                     await fs.mkdir(REPORTS_DIR, { recursive: true });
                     
                     // Save the file
-                    const filePath = path.join(REPORTS_DIR, `${report._id}.${format.toLowerCase()}`);
+                    const filePath = path.join(REPORTS_DIR, `${report._id}.${format.toUpperCase() === 'EXCEL' ? 'xlsx' : 'pdf'}`);
                     await fs.writeFile(filePath, reportContent);
                     
                     if (isDev) logger.debug('[ReportController] Report file persisted');
@@ -143,13 +152,15 @@ class ReportController {
     /**
      * Calculate analytics from user data
      */
-    static async calculateAnalytics(transactions, wallets, budgets) {
+    static async calculateAnalytics(transactions, wallets, budgets, hasPeriod = false) {
         const totalBalance = wallets.reduce((sum, wallet) => sum + (wallet.balance || 0), 0);
-        const currentMonth = new Date().getMonth();
-        
-        const currentMonthTransactions = transactions.filter(t => {
-            const transactionMonth = new Date(t.date).getMonth();
-            return transactionMonth === currentMonth;
+        const now = new Date();
+
+        // An explicit period was already applied in the query, otherwise report the current month
+        const currentMonthTransactions = hasPeriod ? transactions : transactions.filter(t => {
+            const transactionDate = new Date(t.date);
+            return transactionDate.getMonth() === now.getMonth() &&
+                transactionDate.getFullYear() === now.getFullYear();
         });
 
         const monthlyExpenses = currentMonthTransactions
@@ -160,6 +171,31 @@ class ReportController {
             .filter(t => t.type === 'income')
             .reduce((sum, t) => sum + (t.amount || 0), 0);
 
+        const budgetRows = budgets.map(budget => {
+            const amount = budget.amount || 0;
+            const spent = budget.spent || 0;
+            return {
+                category: budget.name,
+                budget: amount,
+                spent,
+                remaining: amount - spent,
+                percentUsed: amount > 0 ? Math.round((spent / amount) * 1000) / 10 : 0
+            };
+        });
+
+        const byMonth = {};
+        transactions.forEach(t => {
+            const date = new Date(t.date);
+            const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+            byMonth[key] = byMonth[key] || { month: key, income: 0, expenses: 0, savings: 0 };
+            if (t.type === 'income') byMonth[key].income += t.amount || 0;
+            if (t.type === 'expense') byMonth[key].expenses += t.amount || 0;
+        });
+        const monthlyRows = Object.keys(byMonth).sort().slice(-12).map(key => ({
+            ...byMonth[key],
+            savings: byMonth[key].income - byMonth[key].expenses
+        }));
+
         return {
             totalBalance,
             monthlyExpenses,
@@ -167,10 +203,12 @@ class ReportController {
             savingsRate: monthlyIncome > 0 ? ((monthlyIncome - monthlyExpenses) / monthlyIncome) * 100 : 0,
             wallets: wallets.length,
             budgets: budgets.length,
-            transactions: transactions.length
+            transactions: transactions.length,
+            budgetRows,
+            monthlyRows
         };
     }
-    
+
     /**
      * Generate PDF report
      */
@@ -209,6 +247,32 @@ class ReportController {
                 doc.text(`Monthly Income: $${analytics.monthlyIncome?.toFixed(2) ?? '0.00'}`);
                 doc.text(`Monthly Expenses: $${analytics.monthlyExpenses?.toFixed(2) ?? '0.00'}`);
                 doc.text(`Savings Rate: ${analytics.savingsRate?.toFixed(1) ?? '0'}%`);
+
+                if (reportType === 'budget-analysis') {
+                    doc.moveDown();
+                    doc.fontSize(PDF_STYLES.section.fontSize).text('Budget Analysis', { underline: true });
+                    doc.moveDown();
+                    doc.fontSize(PDF_STYLES.normal.fontSize);
+                    if (!analytics.budgetRows?.length) {
+                        doc.text('No budgets found');
+                    }
+                    (analytics.budgetRows || []).forEach(row => {
+                        doc.text(`${row.category || 'Budget'}: $${row.spent.toFixed(2)} of $${row.budget.toFixed(2)} (${row.percentUsed}% used)`);
+                    });
+                }
+
+                if (reportType === 'savings-report') {
+                    doc.moveDown();
+                    doc.fontSize(PDF_STYLES.section.fontSize).text('Monthly Savings', { underline: true });
+                    doc.moveDown();
+                    doc.fontSize(PDF_STYLES.normal.fontSize);
+                    if (!analytics.monthlyRows?.length) {
+                        doc.text('No transactions found');
+                    }
+                    (analytics.monthlyRows || []).forEach(row => {
+                        doc.text(`${row.month}: income $${row.income.toFixed(2)}, expenses $${row.expenses.toFixed(2)}, saved $${row.savings.toFixed(2)}`);
+                    });
+                }
                 
                 // Finalize PDF
                 doc.end();
@@ -256,6 +320,15 @@ class ReportController {
             worksheet.addRow(['Monthly Income', `$${analytics.monthlyIncome?.toFixed(2) ?? '0.00'}`]);
             worksheet.addRow(['Monthly Expenses', `$${analytics.monthlyExpenses?.toFixed(2) ?? '0.00'}`]);
             worksheet.addRow(['Savings Rate', `${analytics.savingsRate?.toFixed(1) ?? '0'}%`]);
+        }
+
+        // Rows are keyed by the EXCEL_COLUMNS of the report type
+        if (reportType === 'budget-analysis') {
+            (analytics.budgetRows || []).forEach(row => worksheet.addRow(row));
+        }
+
+        if (reportType === 'savings-report') {
+            (analytics.monthlyRows || []).forEach(row => worksheet.addRow(row));
         }
         
         return workbook.xlsx.writeBuffer();

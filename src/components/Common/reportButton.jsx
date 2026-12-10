@@ -58,7 +58,7 @@ const ReportButton = ({
         accountId,
         isGlobal,
         format: selectedFormat,
-        reportType: selectedType
+        type: selectedType
       });
 
       if (response && response.reportId) {
@@ -69,7 +69,7 @@ const ReportButton = ({
 
           if (status.status === 'completed') {
             const reportBlob = await reportService.downloadReport(response.reportId);
-            handleDownload(reportBlob, `${selectedType}-${new Date().toISOString()}.${selectedFormat.toLowerCase()}`);
+            handleDownload(reportBlob, `${selectedType}-${new Date().toISOString()}.${selectedFormat === 'EXCEL' ? 'xlsx' : selectedFormat.toLowerCase()}`);
             setLoading(false);
             toast.success('Report generated successfully');
           } else if (status.status === 'failed') {
