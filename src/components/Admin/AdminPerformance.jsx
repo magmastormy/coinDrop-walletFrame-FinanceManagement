@@ -27,19 +27,8 @@ const AdminPerformance = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  useEffect(() => {
-    fetchData();
-  }, []);
-
-  useEffect(() => {
-    // Update data every 5 seconds
-    const interval = setInterval(fetchData, 5000);
-    return () => clearInterval(interval);
-  }, [fetchData]);
-
   const fetchData = useCallback(async () => {
     try {
-      setLoading(true);
       const [metrics, history, alertsData] = await Promise.all([
         adminService.getPerformanceMetrics(),
         adminService.getPerformanceHistory(),
@@ -48,6 +37,7 @@ const AdminPerformance = () => {
       setPerformanceMetrics(metrics);
       setPerformanceHistory(history);
       setAlerts(alertsData);
+      setError(null);
     } catch (err) {
       setError(err);
       logError('Error fetching performance data:', err);
@@ -55,6 +45,13 @@ const AdminPerformance = () => {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    fetchData();
+    // Refresh in the background, the spinner is only for the first load
+    const interval = setInterval(fetchData, 15000);
+    return () => clearInterval(interval);
+  }, [fetchData]);
 
   const handleRunLoadTest = async () => {
     try {

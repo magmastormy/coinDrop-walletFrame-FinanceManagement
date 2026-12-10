@@ -153,7 +153,7 @@ const AdminDisasterRecovery = () => {
                 Last Backup
               </p>
               <h2 className="text-2xl font-headline font-bold text-on-surface">
-                {new Date(backupStatus.lastBackup).toLocaleString()}
+                {backupStatus.lastBackup ? new Date(backupStatus.lastBackup).toLocaleString() : 'Never'}
               </h2>
             </div>
             <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center">

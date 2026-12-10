@@ -134,8 +134,20 @@ class ErrorHandler {
         } else if (err.name === 'TokenExpiredError') {
             error = handleJWTExpiredError();
         } else if (!(err instanceof AppError)) {
-            // Wrap unknown errors as internal server errors
-            error = new InternalServerError(err.message || 'Something went wrong');
+            // Plain errors carrying a 4xx status (roleMiddleware, authUser, body-parser) keep it
+            const status = err.status || err.statusCode;
+            if (status === 401) {
+                error = new AuthenticationError(err.message);
+            } else if (status === 403) {
+                error = new AuthorizationError(err.message);
+            } else if (status === 404) {
+                error = new NotFoundError(err.message);
+            } else if (status >= 400 && status < 500) {
+                error = new AppError(err.message, status, ERROR_CODES.BAD_REQUEST);
+            } else {
+                // Wrap unknown errors as internal server errors
+                error = new InternalServerError(err.message || 'Something went wrong');
+            }
         }
 
         // Create structured error log

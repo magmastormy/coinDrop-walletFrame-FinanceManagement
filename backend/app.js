@@ -15,6 +15,8 @@ const rateLimit = require('express-rate-limit');
 
 const { sanitizationMiddleware } = require('./middleware/validationMiddleware');
 const auditMiddleware = require('./middleware/auditMiddleware');
+const maintenanceMiddleware = require('./middleware/maintenanceMiddleware');
+const opsMonitor = require('./utils/opsMonitor');
 
 const receiptRoutes = require('./routes/receiptRoutes');
 const authRoutes = require('./routes/authRoutes');
@@ -233,6 +235,9 @@ function createApp() {
     app.use(express.urlencoded({ limit: '2mb', extended: true }));
     app.use(sanitizationMiddleware);
     app.use(auditMiddleware);
+    opsMonitor.startMonitor();
+    app.use(opsMonitor.requestTracker);
+    app.use(maintenanceMiddleware);
 
     try {
         const resourceManagementService = require('./services/resourceManagementService');

@@ -1,6 +1,7 @@
 const logger = require('../utils/logger');
 
 const mongoose = require('mongoose');
+const { computeHash, nextSequence } = require('../utils/auditSeal');
 
 const AuditLogSchema = new mongoose.Schema({
     adminId: {
@@ -20,8 +21,8 @@ const AuditLogSchema = new mongoose.Schema({
         type: String,
         required: [true, 'Entity type is required'],
         enum: {
-            values: ['USER', 'TRANSACTION', 'CATEGORY', 'WALLET', 'BUDGET', 'SYSTEM'],
-            message: 'Entity type must be one of: USER, TRANSACTION, CATEGORY, WALLET, BUDGET, SYSTEM'
+            values: ['USER', 'TRANSACTION', 'CATEGORY', 'WALLET', 'BUDGET', 'SAVINGS_GOAL', 'SAVINGS_ACCOUNT', 'ROLE', 'BACKUP', 'SYSTEM'],
+            message: 'Entity type must be one of: USER, TRANSACTION, CATEGORY, WALLET, BUDGET, SAVINGS_GOAL, SAVINGS_ACCOUNT, ROLE, BACKUP, SYSTEM'
         }
     },
     entityId: {
@@ -89,6 +90,16 @@ const AuditLogSchema = new mongoose.Schema({
     errorMessage: {
         type: String,
         required: false,
+        default: null
+    },
+    // Tamper evidence (see utils/auditSeal.js); entries written before sealing existed have neither
+    sequence: {
+        type: Number,
+        index: true,
+        sparse: true
+    },
+    hash: {
+        type: String,
         default: null
     }
 }, {
@@ -636,6 +647,14 @@ AuditLogSchema.pre('save', function(next) {
         this.timestamp = new Date();
     }
     next();
+});
+
+// Seal new entries so later edits or deletions can be detected
+AuditLogSchema.pre('save', async function() {
+    if (this.isNew && !this.sequence) {
+        this.sequence = await nextSequence();
+        this.hash = computeHash(this);
+    }
 });
 
 // Post-save hook for any additional processing

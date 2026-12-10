@@ -64,6 +64,11 @@ const UserSchema = new mongoose.Schema({
         enum: ['user', 'admin'],
         default: 'user'
     },
+    // Fine-grained roles from the access-control system (see models/Role.js); `role` above stays the coarse user/admin switch
+    roles: [{
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Role'
+    }],
     profilePicture: {
         type: String,
         default: 'default-avatar.png'
