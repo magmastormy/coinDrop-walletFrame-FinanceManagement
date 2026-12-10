@@ -8,7 +8,12 @@ const path = require('path');
 const CategoryAIPattern = require('../models/CategoryAIPattern');
 
 class CategoryAIModel {
-  constructor() {
+  /**
+   * @param {Object} options - userId scopes learning to one user, persist=false skips writing the model file
+   */
+  constructor(options = {}) {
+    this.userId = options.userId || null;
+    this.persist = options.persist !== false;
     this.tfidf = new natural.TfIdf();
     this.categories = [];
     this.isInitialized = false;
@@ -53,9 +58,11 @@ class CategoryAIModel {
         logger.debug(`[CategoryAIModel] Loaded ${categories.length} categories and ${this.learningCache.size} learned patterns`);
         
         // Try to persist model for faster restarts
-        await this.persistModel().catch(err => 
-          logger.warn('[CategoryAIModel] Could not persist model:', err.message)
-        );
+        if (this.persist) {
+          await this.persistModel().catch(err =>
+            logger.warn('[CategoryAIModel] Could not persist model:', err.message)
+          );
+        }
       } catch (error) {
         logger.error('[CategoryAIModel] Error loading categories:', error);
         throw error;
@@ -72,7 +79,21 @@ class CategoryAIModel {
    */
   async loadLearnedPatterns() {
     try {
-      const patterns = await CategoryAIPattern.find({});
+      let patterns;
+      if (this.userId) {
+        // Only this user's patterns, plus older patterns that point at one of their categories
+        const categoryIds = this.categories.map(c => c._id);
+        patterns = await CategoryAIPattern.find({
+          $or: [
+            { userId: this.userId },
+            { userId: { $exists: false }, categoryId: { $in: categoryIds } }
+          ]
+        });
+        // The user's own patterns win over older shared ones
+        patterns.sort((a, b) => (a.userId ? 1 : 0) - (b.userId ? 1 : 0));
+      } else {
+        patterns = await CategoryAIPattern.find({});
+      }
       patterns.forEach(pattern => {
         this.learningCache.set(pattern.description, pattern.categoryId);
       });
@@ -117,8 +138,8 @@ class CategoryAIModel {
     // Save to database for persistence
     try {
       await CategoryAIPattern.findOneAndUpdate(
-        { description: key },
-        { categoryId },
+        this.userId ? { userId: this.userId, description: key } : { description: key },
+        this.userId ? { userId: this.userId, categoryId } : { categoryId },
         { upsert: true, new: true }
       );
       logger.debug(`[CategoryAIModel] Learned: "${description}" -> Category ${categoryId} (saved to database)`);
@@ -168,6 +189,10 @@ class CategoryAIModel {
    * Predict category for a single transaction
    */
   async predictCategory(description, amount = null, merchant = null) {
+    if (typeof description !== 'string' || !description.trim()) {
+      return { name: 'Uncategorized', isNew: false, confidence: 0.0 };
+    }
+
     // 1. Check learning cache first (exact matches)
     const key = description.toLowerCase().trim();
     if (this.learningCache.has(key)) {
@@ -338,4 +363,7 @@ class FeatureExtractor {
   }
 }
 
+// The shared instance is for background services, request handlers should use their own
+// instance (new CategoryAIModel({ userId, persist: false })) so users never see each other's categories
 module.exports = new CategoryAIModel();
+module.exports.CategoryAIModel = CategoryAIModel;

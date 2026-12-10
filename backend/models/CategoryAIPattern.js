@@ -1,10 +1,15 @@
 const mongoose = require('mongoose');
 
 const categoryAIPatternSchema = new mongoose.Schema({
+  // Learned patterns belong to a user, older documents have no userId
+  userId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    index: true
+  },
   description: {
     type: String,
     required: true,
-    unique: true,
     lowercase: true,
     trim: true
   },
@@ -23,6 +28,9 @@ const categoryAIPatternSchema = new mongoose.Schema({
   }
 });
 
+
+// One learned category per description and user
+categoryAIPatternSchema.index({ userId: 1, description: 1 }, { unique: true, sparse: true });
 
 // Update timestamp on save
 categoryAIPatternSchema.pre('save', function(next) {
