@@ -28,20 +28,8 @@ const settingsService = {
         return response;
     },
 
-    getProfile: async () => {
-        const response = await axiosInstance.get(`${API_URL}/profile`);
-        return response;
-    },
 
-    updateProfile: async profileData => {
-        const response = await axiosInstance.put(`${API_URL}/profile`, profileData);
-        return response;
-    },
 
-    deleteAccount: async () => {
-        const response = await axiosInstance.delete(`${API_URL}/account`);
-        return response;
-    }
 };
 
 export default settingsService;

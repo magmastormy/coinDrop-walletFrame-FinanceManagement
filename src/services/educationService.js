@@ -134,10 +134,6 @@ const educationService = {
         return response;
     },
 
-    unlikeEducation: async id => {
-        const response = await axiosInstance.delete(`${API_URL}/${id}/like`);
-        return response;
-    },
 
     addComment: async (id, comment) => {
         const response = await axiosInstance.post(`${API_URL}/${id}/comments`, { text: comment });

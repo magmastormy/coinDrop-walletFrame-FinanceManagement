@@ -71,11 +71,6 @@ const budgetService = {
     checkBudgetAlerts: async () => {
         const response = await axiosInstance.get(`${API_URL}/alerts`);
         return response.data?.alerts || [];
-    },
-
-    getUncategorizedTransactions: async () => {
-        const response = await axiosInstance.get(`${API_URL}/uncategorized-transactions`);
-        return response.data?.transactions || [];
     }
 };
 

@@ -51,6 +51,10 @@ const marqueeItems = [
   { icon: PiggyBank, label: 'Smart budgets' }
 ];
 
+// The figures in this file (users, money saved, rating, satisfaction, hours and dollars saved) are
+// placeholders. Replace them with numbers you can back up, then set this to true to show them.
+const SHOW_UNVERIFIED_CLAIMS = false;
+
 // Social proof
 const socialProof = [
   { value: 50000, suffix: '+', label: 'Active users' },
@@ -62,8 +66,8 @@ const socialProof = [
 // How it works
 const steps = [
   {
-    title: 'Connect your accounts',
-    description: 'Link your banks and cards in under a minute. Everything lands in one secure, organised wallet.'
+    title: 'Set up your wallets',
+    description: 'Add your cash, bank and card wallets in a minute. Everything lands in one secure, organised place.'
   },
   {
     title: 'Set budgets & goals',
@@ -355,7 +359,7 @@ const Home = () => {
                 transition={{ delay: 0.22, duration: 0.9, ease: EASE_OUT }}
               >
                 Smart budgeting, seamless tracking, and AI-powered insights&mdash;all in one beautiful
-                platform. Join thousands who&apos;ve transformed their relationship with money.
+                platform. Take a clearer, calmer look at where your money goes.
               </motion.p>
 
               <motion.div
@@ -528,7 +532,7 @@ const Home = () => {
                 <SpotlightCard className="h-full">
                   <span className="lp-ico"><Wallet className="w-5 h-5" strokeWidth={1.75} /></span>
                   <h3>Smart Wallet Management</h3>
-                  <p>Connect all your financial accounts in one secure dashboard. Track spending, set budgets, and get AI-powered insights.</p>
+                  <p>Keep all your wallets in one secure dashboard. Track spending, set budgets, and get AI-powered insights.</p>
                   <div className="lp-card-visual">
                     <div className="lp-bars" aria-hidden="true">
                       {[38, 62, 48, 80, 58, 92, 70, 100, 76, 88].map((h, i) => (
@@ -543,7 +547,9 @@ const Home = () => {
                       ))}
                     </div>
                   </div>
-                  <span className="lp-benefit"><CheckCircle2 className="w-4 h-4" /> Save 15+ hours/month on financial management</span>
+                  {SHOW_UNVERIFIED_CLAIMS && (
+                    <span className="lp-benefit"><CheckCircle2 className="w-4 h-4" /> Save 15+ hours/month on financial management</span>
+                  )}
                 </SpotlightCard>
               </Reveal>
 
@@ -559,7 +565,9 @@ const Home = () => {
                       <span className="lp-chip"><CheckCircle2 className="w-3.5 h-3.5" /> Never shared</span>
                     </div>
                   </div>
-                  <span className="lp-benefit"><CheckCircle2 className="w-4 h-4" /> Trusted by 50,000+ secure users</span>
+                  {SHOW_UNVERIFIED_CLAIMS && (
+                    <span className="lp-benefit"><CheckCircle2 className="w-4 h-4" /> Trusted by 50,000+ secure users</span>
+                  )}
                 </SpotlightCard>
               </Reveal>
 
@@ -568,7 +576,16 @@ const Home = () => {
                   <span className="lp-ico"><BarChart3 className="w-5 h-5" strokeWidth={1.75} /></span>
                   <h3>Advanced Analytics</h3>
                   <p>Visualize your financial health with interactive charts and predictive insights.</p>
-                  <span className="lp-benefit"><TrendingUp className="w-4 h-4" /> Average users save $2,847 in first year</span>
+                  <div className="lp-card-visual">
+                    <div className="lp-chips">
+                      <span className="lp-chip"><TrendingUp className="w-3.5 h-3.5" /> Spending trends</span>
+                      <span className="lp-chip"><BarChart3 className="w-3.5 h-3.5" /> Category breakdown</span>
+                      <span className="lp-chip"><Receipt className="w-3.5 h-3.5" /> Monthly reports</span>
+                    </div>
+                  </div>
+                  {SHOW_UNVERIFIED_CLAIMS && (
+                    <span className="lp-benefit"><TrendingUp className="w-4 h-4" /> Average users save $2,847 in first year</span>
+                  )}
                 </SpotlightCard>
               </Reveal>
 
@@ -620,20 +637,22 @@ const Home = () => {
         </section>
 
         {/* Stats */}
-        <section className="lp-wrap" aria-label="CoinDrop in numbers">
-          <Reveal>
-            <div className="lp-stats">
-              {socialProof.map((stat) => (
-                <div className="lp-stat" key={stat.label}>
-                  <div className="lp-stat-num lp-accent">
-                    <CountUp {...stat} />
+        {SHOW_UNVERIFIED_CLAIMS && (
+          <section className="lp-wrap" aria-label="CoinDrop in numbers">
+            <Reveal>
+              <div className="lp-stats">
+                {socialProof.map((stat) => (
+                  <div className="lp-stat" key={stat.label}>
+                    <div className="lp-stat-num lp-accent">
+                      <CountUp {...stat} />
+                    </div>
+                    <div className="lp-stat-label">{stat.label}</div>
                   </div>
-                  <div className="lp-stat-label">{stat.label}</div>
-                </div>
-              ))}
-            </div>
-          </Reveal>
-        </section>
+                ))}
+              </div>
+            </Reveal>
+          </section>
+        )}
 
         {/* How it works */}
         <section className="lp-section" id="how-it-works">
@@ -725,8 +744,8 @@ const Home = () => {
             <div className="lp-cta">
               <h2>Ready to take control of your <span className="lp-accent">finances?</span></h2>
               <p>
-                Join thousands of users who have already taken control of their financial future.
-                It&apos;s free, easy, and takes less than a minute to get started.
+                Start tracking your money in a few minutes.
+                It&apos;s free and easy to get started.
               </p>
               <div className="lp-cta-row">
                 <button type="button" className="lp-btn lp-btn-primary lp-btn-lg" onClick={() => navigate('/register')}>
