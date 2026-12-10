@@ -4,6 +4,7 @@ const Transaction = require('../models/Transaction');
 const UserProfile = require('../models/UserProfile');
 const AnalyticsController = require('../controllers/analyticsController');
 const { query } = require('express-validator');
+const { validationMiddleware } = require('../middleware/validationMiddleware');
 
 const router = express.Router();
 
@@ -20,8 +21,8 @@ router.use(authMiddleware);
 
 // Analytics routes
 router.get('/overview', AnalyticsController.getFinancialOverview);
-router.get('/spending-trends', timeRangeValidation, AnalyticsController.getSpendingTrends);
-router.get('/category-breakdown', timeRangeValidation, AnalyticsController.getCategoryBreakdown);
+router.get('/spending-trends', timeRangeValidation, validationMiddleware, AnalyticsController.getSpendingTrends);
+router.get('/category-breakdown', timeRangeValidation, validationMiddleware, AnalyticsController.getCategoryBreakdown);
 router.get('/savings-progress', AnalyticsController.getSavingsProgress);
 
 // Legacy routes
@@ -104,7 +105,8 @@ router.get('/savings-recommendations', async (req, res) => {
 router.get('/financial-health', async (req, res) => {
     try {
         const [transactions, profile] = await Promise.all([
-            Transaction.find({ userId: req.user._id }),
+            // The monthly averages below are over the last 12 months
+            Transaction.find({ userId: req.user._id, date: { $gte: new Date(new Date().getFullYear() - 1, new Date().getMonth(), new Date().getDate()) } }),
             UserProfile.findOne({ user: req.user._id })
         ]);
 
@@ -117,7 +119,9 @@ router.get('/financial-health', async (req, res) => {
             .reduce((sum, t) => sum + t.amount, 0);
 
         const savingsRate = income > 0 ? ((income - expenses) / income) * 100 : 0;
-        const expenseCategories = new Set(transactions.map(t => t.categoryId)).size;
+        const expenseCategories = new Set(
+            transactions.filter(t => t.type === 'expense' && t.categoryId).map(t => String(t.categoryId))
+        ).size;
         const recurringExpenses = transactions.filter(t => t.isRecurring).length;
 
         const healthScore = Math.min(100, Math.max(0,

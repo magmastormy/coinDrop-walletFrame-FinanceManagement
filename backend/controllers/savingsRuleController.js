@@ -4,9 +4,43 @@ const mongoose = require('mongoose');
 const SavingsRule = require('../models/SavingsRule');
 const SavingsAccount = require('../models/SavingsAccount');
 const Wallet = require('../models/Wallet');
-const Transaction = require('../models/Transaction');
-const { executeRulesForTransaction } = require('../services/savingsRuleExecutor');
+const SavingsGoal = require('../models/SavingsGoal');
+const { executeRulesForTransaction, executeScheduledRules } = require('../services/savingsRuleExecutor');
 const { getAuthenticatedUserId } = require('../utils/authUser');
+
+// Only these fields can be written by a client, userId and lastExecuted are never taken from the body
+const RULE_FIELDS = [
+    'goalId', 'name', 'description', 'active', 'triggerType', 'savePercentage', 'saveBudgetUnderflow',
+    'roundUpTransactions', 'savingsPriority', 'scheduleFrequency', 'scheduleDay', 'scheduleAmount', 'sourceWalletId'
+];
+
+const pickRuleFields = (body) => Object.fromEntries(
+    Object.entries(body || {}).filter(([key]) => RULE_FIELDS.includes(key))
+);
+
+// A rule may only move money out of the user's own wallet and into the user's own goal or savings account
+const validateRuleOwnership = async (userId, fields) => {
+    if (fields.goalId !== undefined) {
+        const [goal, account] = await Promise.all([
+            mongoose.isValidObjectId(fields.goalId) ? SavingsGoal.exists({ _id: fields.goalId, userId, isActive: true }) : null,
+            mongoose.isValidObjectId(fields.goalId) ? SavingsAccount.exists({ _id: fields.goalId, userId, isActive: true }) : null
+        ]);
+        if (!goal && !account) {
+            return 'goalId must be one of your savings goals or savings accounts';
+        }
+    }
+
+    if (fields.sourceWalletId) {
+        const wallet = mongoose.isValidObjectId(fields.sourceWalletId)
+            ? await Wallet.exists({ _id: fields.sourceWalletId, userId, isActive: true })
+            : null;
+        if (!wallet) {
+            return 'sourceWalletId must be one of your wallets';
+        }
+    }
+
+    return null;
+};
 
 class SavingsRuleController {
     // Get all rules for a user
@@ -30,11 +64,17 @@ class SavingsRuleController {
                 return res.status(400).json({ error: 'User ID is required' });
             }
             
-            const newRule = new SavingsRule({ 
-                ...req.body, 
-                userId 
+            const fields = pickRuleFields(req.body);
+            const ownershipError = await validateRuleOwnership(userId, fields);
+            if (ownershipError) {
+                return res.status(400).json({ error: ownershipError });
+            }
+
+            const newRule = new SavingsRule({
+                ...fields,
+                userId
             });
-            
+
             await newRule.save();
             res.status(201).json(newRule);
         } catch (error) {
@@ -53,10 +93,16 @@ class SavingsRuleController {
                 return res.status(400).json({ error: 'User ID is required' });
             }
             
+            const fields = pickRuleFields(req.body);
+            const ownershipError = await validateRuleOwnership(userId, fields);
+            if (ownershipError) {
+                return res.status(400).json({ error: ownershipError });
+            }
+
             const updatedRule = await SavingsRule.findOneAndUpdate(
                 { _id: ruleId, userId },
-                req.body,
-                { new: true }
+                { $set: fields },
+                { new: true, runValidators: true }
             );
             
             if (!updatedRule) {
@@ -117,56 +163,12 @@ class SavingsRuleController {
                 return res.status(400).json({ error: 'User ID is required' });
             }
             
-            // Get all active rules
-            const rules = await SavingsRule.find({ userId, active: true });
-            const executedRules = [];
-            
-            for (const rule of rules) {
-                if (rule.triggerType === 'scheduled') {
-                    // Handle scheduled transfers
-                    if (rule.scheduleAmount > 0 && rule.sourceWalletId) {
-                        const wallet = await Wallet.findById(rule.sourceWalletId);
-                        if (wallet && wallet.balance >= rule.scheduleAmount) {
-                            // Find target savings account (use first one or specific one if specified)
-                            const savingsAccount = await SavingsAccount.findOne({ userId });
-                            if (savingsAccount) {
-                                // Deduct from wallet
-                                wallet.balance -= rule.scheduleAmount;
-                                await wallet.save();
-                                
-                                // Add to savings account
-                                savingsAccount.balance += rule.scheduleAmount;
-                                await savingsAccount.save();
-                                
-                                // Create transaction
-                                const transaction = new Transaction({
-                                    userId,
-                                    type: 'transfer',
-                                    amount: rule.scheduleAmount,
-                                    fromWalletId: rule.sourceWalletId,
-                                    toWalletId: savingsAccount._id,
-                                    description: `Scheduled transfer from rule: ${rule.name}`
-                                });
-                                await transaction.save();
-                                
-                                // Update last executed
-                                rule.lastExecuted = new Date();
-                                await rule.save();
-                                
-                                executedRules.push({
-                                    ruleId: rule._id,
-                                    name: rule.name,
-                                    amount: rule.scheduleAmount
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-            
-            res.json({ 
-                executedRules: executedRules.length, 
-                details: executedRules 
+            // Scheduled rules run when they are due, wallets are only debited with enough funds
+            const result = await executeScheduledRules(userId);
+
+            res.json({
+                executedRules: result.executed,
+                details: result.details
             });
         } catch (error) {
             logger.error('Error executing all savings rules:', error);
@@ -213,16 +215,27 @@ class SavingsRuleController {
             if (!userId || !sourceWalletId || !targetAccountId || !amount) {
                 return res.status(400).json({ error: 'Missing required fields' });
             }
-            
+
+            const numericAmount = Number(amount);
+            if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+                return res.status(400).json({ error: 'Amount must be a positive number' });
+            }
+            if (frequency !== undefined && !['daily', 'weekly', 'monthly', 'none'].includes(frequency)) {
+                return res.status(400).json({ error: 'Frequency must be daily, weekly, monthly or none' });
+            }
+            if (!mongoose.isValidObjectId(sourceWalletId) || !mongoose.isValidObjectId(targetAccountId)) {
+                return res.status(400).json({ error: 'Invalid wallet or savings account id' });
+            }
+
             // Validate source wallet
-            const wallet = await Wallet.findById(sourceWalletId);
-            if (!wallet || wallet.userId.toString() !== String(userId)) {
+            const wallet = await Wallet.findOne({ _id: sourceWalletId, userId, isActive: true });
+            if (!wallet) {
                 return res.status(404).json({ error: 'Source wallet not found' });
             }
-            
+
             // Validate target savings account
-            const savingsAccount = await SavingsAccount.findById(targetAccountId);
-            if (!savingsAccount || savingsAccount.userId.toString() !== String(userId)) {
+            const savingsAccount = await SavingsAccount.findOne({ _id: targetAccountId, userId, isActive: true });
+            if (!savingsAccount) {
                 return res.status(404).json({ error: 'Target savings account not found' });
             }
             
@@ -234,7 +247,7 @@ class SavingsRuleController {
                 triggerType: 'scheduled',
                 active: true,
                 scheduleFrequency: frequency,
-                scheduleAmount: amount,
+                scheduleAmount: numericAmount,
                 sourceWalletId,
                 lastExecuted: null
             });
@@ -257,7 +270,14 @@ class SavingsRuleController {
             if (!userId || !goalId) {
                 return res.status(400).json({ error: 'Missing required fields' });
             }
-            
+
+            const ownsGoal = mongoose.isValidObjectId(goalId)
+                ? await SavingsGoal.exists({ _id: goalId, userId, isActive: true })
+                : null;
+            if (!ownsGoal) {
+                return res.status(404).json({ error: 'Savings goal not found' });
+            }
+
             // Find or create goal-based savings rule
             let rule = await SavingsRule.findOne({ userId, goalId });
             
@@ -267,12 +287,12 @@ class SavingsRuleController {
                     goalId,
                     name: 'Goal-Based Savings Rule',
                     triggerType: 'income',
-                    active: autoSaveEnabled,
+                    active: Boolean(autoSaveEnabled),
                     savePercentage: 10, // Default 10%
                     savingsPriority: 'high'
                 });
             } else {
-                rule.active = autoSaveEnabled;
+                rule.active = Boolean(autoSaveEnabled);
                 if (autoSaveEnabled) {
                     rule.savingsPriority = 'high';
                 }
