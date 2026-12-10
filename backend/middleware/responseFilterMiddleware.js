@@ -55,6 +55,80 @@ const hasFieldPermission = (req, field) => {
 };
 
 /**
+ * Copy a value the way res.json would serialise it (Mongoose documents, ObjectIds and Dates included)
+ * so filtering never touches the original object
+ * @param {*} value - Value to copy
+ * @returns {*} Plain copy
+ */
+const toPlain = (value) => {
+  if (value === undefined) {
+    return value;
+  }
+  return JSON.parse(JSON.stringify(value));
+};
+
+/**
+ * Remove (or redact) sensitive fields at every depth of an already plain value
+ * @param {*} value - Plain value to walk
+ * @param {Array} sensitiveFields - Field names, or dotted paths such as 'webhookConfig.secret'
+ * @param {Object} options - canView keeps permission-gated fields, redact replaces instead of removing
+ * @returns {*} Filtered copy
+ */
+const stripSensitiveFields = (value, sensitiveFields, { canView = false, redact = false } = {}) => {
+  const names = new Set();
+  const paths = [];
+  sensitiveFields.forEach(field => {
+    if (field.includes('.')) {
+      paths.push(field.split('.'));
+    } else {
+      names.add(field);
+    }
+  });
+
+  const isAllowed = (field) => canView && PERMISSION_REQUIRED_FIELDS.includes(field);
+
+  const isSensitive = (trail) => {
+    const key = trail[trail.length - 1];
+    if (names.has(key) && !isAllowed(key)) {
+      return true;
+    }
+
+    return paths.some(parts => {
+      if (trail.length < parts.length) {
+        return false;
+      }
+      const tail = trail.slice(-parts.length);
+      return tail.every((part, index) => part === parts[index]) && !isAllowed(parts.join('.'));
+    });
+  };
+
+  const walk = (node, trail) => {
+    if (Array.isArray(node)) {
+      return node.map(item => walk(item, trail));
+    }
+
+    if (node && typeof node === 'object') {
+      const result = {};
+      for (const [key, child] of Object.entries(node)) {
+        const childTrail = [...trail, key];
+        if (isSensitive(childTrail)) {
+          if (redact) {
+            result[key] = '[REDACTED]';
+          }
+          continue;
+        }
+        result[key] = walk(child, childTrail);
+      }
+      return result;
+    }
+
+    return node;
+  };
+
+  return walk(value, []);
+};
+
+/**
  * Filter sensitive fields from object
  * @param {Object} obj - Object to filter
  * @param {Array} sensitiveFields - Fields to remove
@@ -68,50 +142,9 @@ const filterSensitiveFields = (obj, sensitiveFields = DEFAULT_SENSITIVE_FIELDS, 
 
   const { keepMetadata = true, userPermissions = [] } = options;
 
-  // Create shallow copy
-  const filtered = Array.isArray(obj) ? [...obj] : { ...obj };
-
-  for (const field of sensitiveFields) {
-    // Handle nested fields (e.g., 'webhookConfig.secret')
-    if (field.includes('.')) {
-      const parts = field.split('.');
-      let current = filtered;
-
-      for (let i = 0; i < parts.length - 1; i++) {
-        if (current[parts[i]] && typeof current[parts[i]] === 'object') {
-          current = current[parts[i]];
-        } else {
-          break;
-        }
-      }
-
-      const lastPart = parts[parts.length - 1];
-      if (current && current.hasOwnProperty(lastPart)) {
-        // Check if field requires explicit permission
-        if (PERMISSION_REQUIRED_FIELDS.includes(field)) {
-          // Only remove if user doesn't have permission
-          if (!userPermissions.includes('view_credentials')) {
-            delete current[lastPart];
-          }
-        } else {
-          delete current[lastPart];
-        }
-      }
-    } else {
-      // Handle top-level fields
-      if (filtered.hasOwnProperty(field)) {
-        // Check if field requires explicit permission
-        if (PERMISSION_REQUIRED_FIELDS.includes(field)) {
-          // Only remove if user doesn't have permission
-          if (!userPermissions.includes('view_credentials')) {
-            delete filtered[field];
-          }
-        } else {
-          delete filtered[field];
-        }
-      }
-    }
-  }
+  const filtered = stripSensitiveFields(toPlain(obj), sensitiveFields, {
+    canView: userPermissions.includes('view_credentials')
+  });
 
   // Add metadata about filtered fields if requested
   if (keepMetadata && !Array.isArray(filtered)) {
@@ -147,42 +180,47 @@ const responseFilterMiddleware = (options = {}) => {
 
     // Override json method
     res.json = function (data) {
+      if (!data || typeof data !== 'object') {
+        return originalJson(data);
+      }
+
       try {
-        // Check if response should be filtered
-        if (data && (data.data || Array.isArray(data))) {
-          const userPermissions = req.user?.permissions || [];
+        // Permission-gated fields need MFA and an explicit permission, see hasFieldPermission
+        const userPermissions = hasFieldPermission(req) ? ['view_credentials'] : [];
 
-          // Filter single object
-          if (data.data && typeof data.data === 'object' && !Array.isArray(data.data)) {
-            data.data = filterSensitiveFields(data.data, sensitiveFields, {
-              keepMetadata: includeMetadata,
-              userPermissions
-            });
+        // The whole payload is filtered, sensitive fields can be nested at any depth
+        const filtered = stripSensitiveFields(toPlain(data), sensitiveFields, {
+          canView: userPermissions.includes('view_credentials')
+        });
+
+        if (includeMetadata) {
+          const addMetadata = (item) => (
+            item && typeof item === 'object' && !Array.isArray(item)
+              ? { ...item, _metadata: { filtered: true, filteredFields: sensitiveFields, timestamp: new Date().toISOString() } }
+              : item
+          );
+
+          if (Array.isArray(filtered)) {
+            return originalJson(filtered.map(addMetadata));
           }
 
-          // Filter array of objects
-          if (Array.isArray(data)) {
-            data = data.map(item => filterSensitiveFields(item, sensitiveFields, {
-              keepMetadata: includeMetadata,
-              userPermissions
-            }));
-          }
-
-          // Filter data array in paginated response
-          if (data.data && data.data.integrations && Array.isArray(data.data.integrations)) {
-            data.data.integrations = data.data.integrations.map(item =>
-              filterSensitiveFields(item, sensitiveFields, {
-                keepMetadata: includeMetadata,
-                userPermissions
-              })
-            );
+          if (filtered.data && typeof filtered.data === 'object' && !Array.isArray(filtered.data)) {
+            filtered.data = addMetadata(filtered.data);
+            if (Array.isArray(filtered.data.integrations)) {
+              filtered.data.integrations = filtered.data.integrations.map(addMetadata);
+            }
           }
         }
 
-        return originalJson(data);
+        return originalJson(filtered);
       } catch (error) {
+        // Fail closed: an unfiltered response could leak credentials
         logger.error('Response filtering failed', { error: error.message });
-        return originalJson(data);
+        res.status(500);
+        return originalJson({
+          success: false,
+          message: 'Response could not be safely filtered'
+        });
       }
     };
 
@@ -301,40 +339,7 @@ const sanitizeResponseData = (data, options = {}) => {
     return data;
   }
 
-  const sanitized = Array.isArray(data) ? [...data] : { ...data };
-
-  for (const field of removeFields) {
-    if (field.includes('.')) {
-      // Handle nested fields
-      const parts = field.split('.');
-      let current = sanitized;
-
-      for (let i = 0; i < parts.length - 1; i++) {
-        if (current[parts[i]] && typeof current[parts[i]] === 'object') {
-          current = current[parts[i]];
-        } else {
-          break;
-        }
-      }
-
-      const lastPart = parts[parts.length - 1];
-      if (current && current.hasOwnProperty(lastPart)) {
-        if (redactInsteadOfRemove) {
-          current[lastPart] = '[REDACTED]';
-        } else {
-          delete current[lastPart];
-        }
-      }
-    } else {
-      if (sanitized.hasOwnProperty(field)) {
-        if (redactInsteadOfRemove) {
-          sanitized[field] = '[REDACTED]';
-        } else {
-          delete sanitized[field];
-        }
-      }
-    }
-  }
+  const sanitized = stripSensitiveFields(toPlain(data), removeFields, { redact: redactInsteadOfRemove });
 
   return sanitized;
 };

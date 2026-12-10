@@ -12,6 +12,8 @@ const createSavingsGoalValidation = [
     body('targetAmount').notEmpty().withMessage('Target amount is required').isFloat({ min: 0.01 }),
     body('currentAmount').optional().isFloat({ min: 0 }),
     body('targetDate').optional().isISO8601(),
+    body('deadline').optional().isISO8601(),
+    body('description').optional().isString().trim().isLength({ max: 500 }),
     body('category').optional().isString().trim().isLength({ max: 50 }),
     body('color').optional().isString().matches(/^#[0-9A-Fa-f]{6}$/),
     body('icon').optional().isString().trim().isLength({ max: 50 })
@@ -23,6 +25,8 @@ const updateSavingsGoalValidation = [
     body('targetAmount').optional().isFloat({ min: 0.01 }),
     body('currentAmount').optional().isFloat({ min: 0 }),
     body('targetDate').optional().isISO8601(),
+    body('deadline').optional().isISO8601(),
+    body('description').optional().isString().trim().isLength({ max: 500 }),
     body('category').optional().isString().trim().isLength({ max: 50 }),
     body('color').optional().isString().matches(/^#[0-9A-Fa-f]{6}$/),
     body('icon').optional().isString().trim().isLength({ max: 50 })
@@ -31,6 +35,8 @@ const updateSavingsGoalValidation = [
 const contributeValidation = [
     param('goalId').isMongoId().withMessage('Invalid savings goal ID'),
     body('amount').notEmpty().withMessage('Amount is required').isFloat({ min: 0.01 }),
+    body('sourceType').optional().isIn(['wallet', 'savings']).withMessage('Invalid source type'),
+    body('sourceId').optional().isMongoId().withMessage('Invalid source ID'),
     body('walletId').optional().isMongoId().withMessage('Invalid wallet ID'),
     body('date').optional().isISO8601()
 ];
@@ -59,7 +65,7 @@ router.put('/:id', fieldFilters.savingsGoalUpdate, updateSavingsGoalValidation, 
 router.delete('/:id', sanitizationMiddleware, SavingsGoalController.deleteSavingsGoal);
 
 // Contribute to a savings goal
-router.post('/:goalId/contribute', fieldFilters.savingsGoalUpdate, contributeValidation, validationMiddleware, SavingsGoalController.contributeSavingsGoal);
+router.post('/:goalId/contribute', fieldFilters.savingsGoalContribute, contributeValidation, validationMiddleware, SavingsGoalController.contributeSavingsGoal);
 
 // Generate savings recommendations
 router.post('/recommendations', sanitizationMiddleware, SavingsGoalController.generateRecommendations);

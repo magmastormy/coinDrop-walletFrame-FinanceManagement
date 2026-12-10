@@ -2,6 +2,8 @@ import axiosInstance from '../api/userAxios';
 
 const API_URL = '/reports'; //DO NOT CHANGE THIS
 const logError = console.error;
+const logInfo = console.info;
+const logWarn = console.warn;
 
 class ReportService {
     async getReportTypes() {

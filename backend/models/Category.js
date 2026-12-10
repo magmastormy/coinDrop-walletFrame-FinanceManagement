@@ -54,7 +54,13 @@ const categorySchema = new mongoose.Schema({
         type: String,
         trim: true,
         maxlength: [255, 'Description cannot exceed 255 characters']
-    }
+    },
+    // Descriptions that belong to this category, used by the auto-categorisation endpoints
+    patterns: [{
+        _id: false,
+        pattern: { type: String, trim: true, maxlength: 200 },
+        confidence: { type: Number, min: 0, max: 1, default: 1 }
+    }]
 }, {
     timestamps: true,
     toJSON: { virtuals: true },

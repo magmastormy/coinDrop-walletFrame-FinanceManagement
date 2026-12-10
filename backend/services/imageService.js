@@ -1,38 +1,26 @@
+const { removeUploadedFile } = require('../utils/uploadUtils');
 const cloudinary = require('cloudinary').v2;
-const crypto = require('crypto');
 const fs = require('fs').promises;
-const path = require('path');
+const Image = require('../models/Image');
+const { getUploadOptions } = require('../config/cloudinary');
 const logger = require('../utils/logger');
 
 class ImageService {
-    static async uploadImage(file, imageType = 'education') {
+    // Uploads a multer file to Cloudinary and records it. The temp file is removed either way
+    static async uploadImage(file, userId, imageType = 'education') {
         try {
-            if (imageType === 'education') {
-                // Use Cloudinary for education posts
-                const result = await cloudinary.uploader.upload(file.path, {
-                    folder: 'education',
-                    resource_type: 'auto'
-                });
-                return result;
-            } else {
-                // Use local storage for other images
-                const uploadDir = path.join(__dirname, '../uploads', imageType);
-                if (!fs.existsSync(uploadDir)) {
-                    fs.mkdirSync(uploadDir, { recursive: true });
-                }
+            const result = await cloudinary.uploader.upload(file.path, getUploadOptions(imageType));
 
-                const fileName = `${Date.now()}-${file.originalname}`;
-                const filePath = path.join(uploadDir, fileName);
-                
-                await fs.promises.copyFile(file.path, filePath);
-                await fs.promises.unlink(file.path); // Clean up temp file
-
-                return {
-                    public_id: fileName,
-                    url: `/uploads/${imageType}/${fileName}`,
-                    secure_url: `/uploads/${imageType}/${fileName}`
-                };
-            }
+            return await Image.create({
+                url: result.secure_url,
+                publicId: result.public_id,
+                width: result.width,
+                height: result.height,
+                format: result.format,
+                resourceType: result.resource_type,
+                uploadedBy: userId,
+                imageType
+            });
         } catch (error) {
             logger.error('Error uploading image:', {
                 imageType,
@@ -40,31 +28,39 @@ class ImageService {
                 stack: error.stack
             });
             throw error;
+        } finally {
+            await removeUploadedFile(file.path);
         }
     }
 
-    static async deleteImage(imageId, imageType = 'education') {
+    // Removes the Cloudinary asset and the Image record
+    static async deleteImage(imageId) {
         try {
-            if (imageType === 'education') {
-                // Delete from Cloudinary
-                await cloudinary.uploader.destroy(imageId);
-            } else {
-                // Delete from local storage
-                const filePath = path.join(__dirname, '../uploads', imageType, imageId);
-                if (fs.existsSync(filePath)) {
-                    await fs.promises.unlink(filePath);
-                }
+            const image = await Image.findById(imageId);
+            if (!image) {
+                return { success: false };
             }
+
+            await cloudinary.uploader.destroy(image.publicId);
+            await image.deleteOne();
             return { success: true };
         } catch (error) {
             logger.error('Error deleting image:', {
                 imageId,
-                imageType,
                 error: error.message,
                 stack: error.stack
             });
             throw error;
         }
+    }
+
+    // Profile pictures are stored as a plain URL, so the Image record is found by it
+    static async deleteImageByUrl(url, userId) {
+        const image = await Image.findOne({ url, uploadedBy: userId });
+        if (!image) {
+            return { success: false };
+        }
+        return ImageService.deleteImage(image._id);
     }
 }
 

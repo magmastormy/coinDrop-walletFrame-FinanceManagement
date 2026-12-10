@@ -7,7 +7,38 @@ const Category = require('../models/Category');
 const mongoose = require('mongoose');
 const { ObjectId } = mongoose.Types;
 const { getAuthenticatedUserId } = require('../utils/authUser');
+const { toIdString } = require('../utils/idUtils');
+const { startTransactionSession } = require('../utils/transactionSupport');
 const isDev = process.env.NODE_ENV !== 'production';
+
+// Appends an activity entry to the account's log, keeping only the newest entries
+const logActivity = (accountId, userId, entry) => SavingsAccount.updateOne(
+    { _id: accountId, userId },
+    { $push: { transactions: { $each: [entry], $slice: -SavingsAccount.MAX_ACTIVITY_ENTRIES } } }
+).catch((error) => {
+    if (isDev) logger.error(`[SavingsAccountController - logActivity] ${error.message}`);
+});
+
+const parseActivityDate = (value) => {
+    const parsed = value ? new Date(value) : new Date();
+    return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+};
+
+const ACCOUNT_TYPES = ['emergency', 'goal', 'retirement', 'education', 'vacation', 'custom'];
+
+// Picks the optional profile fields the validator allows and normalizes them
+const pickProfileFields = (body) => {
+    const fields = {};
+    if (ACCOUNT_TYPES.includes(body.type)) fields.type = body.type;
+    if (body.targetAmount !== undefined && Number.isFinite(Number(body.targetAmount)) && Number(body.targetAmount) >= 0) {
+        fields.targetAmount = Number(body.targetAmount);
+    }
+    if (typeof body.currency === 'string' && body.currency.trim().length === 3) {
+        fields.currency = body.currency.trim().toUpperCase();
+    }
+    if (typeof body.description === 'string') fields.description = body.description.trim().slice(0, 500);
+    return fields;
+};
 
 class SavingsAccountController {
     static async createSavingsAccount(req, res) {
@@ -31,7 +62,8 @@ class SavingsAccountController {
                 userId: userId,
                 name: normalizedName,
                 balance: numericInitialBalance,
-                automation
+                automation,
+                ...pickProfileFields(req.body)
             });
             await savingsAccount.save();
             res.status(201).json(savingsAccount);
@@ -42,43 +74,66 @@ class SavingsAccountController {
 
     static async transferToSavings(req, res) {
         try {
-            const { amount, walletId, accountId } = req.body;
+            const { amount } = req.body;
+            const rawWalletId = req.body.walletId || req.body.sourceWalletId;
             const userId = getAuthenticatedUserId(req);
             const numericAmount = Number(amount);
+            const walletId = toIdString(rawWalletId);
+            const accountId = toIdString(req.body.accountId);
 
             if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
                 return res.status(400).json({ error: 'Amount must be a positive number' });
             }
 
-            if (!ObjectId.isValid(walletId)) {
+            if (!walletId) {
                 return res.status(400).json({ error: 'Invalid wallet ID format' });
             }
 
-            const wallet = await Wallet.findOne({ _id: walletId, userId: userId, isActive: true });
+            if (req.body.accountId && !accountId) {
+                return res.status(400).json({ error: 'Invalid savings account ID format' });
+            }
+
             const savingsAccountQuery = accountId 
                 ? { _id: accountId, userId: userId, isActive: true }
                 : { userId: userId, isActive: true };
-            const savingsAccount = await SavingsAccount.findOne(savingsAccountQuery);
-
-            if (!wallet) {
-                return res.status(404).json({ error: 'Wallet not found' });
-            }
+            const savingsAccount = await SavingsAccount.findOne(savingsAccountQuery).select('_id');
 
             if (!savingsAccount) {
                 return res.status(404).json({ error: 'Savings account not found' });
             }
 
-            if (wallet.balance < numericAmount) {
-                return res.status(400).json({ error: 'Insufficient funds in wallet' });
+            // The debit only applies while the wallet still covers it, so concurrent transfers cannot overdraw it
+            const debited = await Wallet.findOneAndUpdate(
+                { _id: walletId, userId: userId, isActive: true, balance: { $gte: numericAmount } },
+                { $inc: { balance: -numericAmount } }
+            );
+
+            if (!debited) {
+                const walletExists = await Wallet.exists({ _id: walletId, userId: userId, isActive: true });
+                return walletExists
+                    ? res.status(400).json({ error: 'Insufficient funds in wallet' })
+                    : res.status(404).json({ error: 'Wallet not found' });
             }
 
-            wallet.balance -= numericAmount;
-            savingsAccount.balance += numericAmount;
+            const credited = await SavingsAccount.findOneAndUpdate(
+                { _id: savingsAccount._id, userId: userId, isActive: true },
+                { $inc: { balance: numericAmount } },
+                { new: true }
+            );
 
-            await wallet.save();
-            await savingsAccount.save();
+            if (!credited) {
+                await Wallet.updateOne({ _id: walletId, userId: userId }, { $inc: { balance: numericAmount } });
+                return res.status(404).json({ error: 'Savings account not found' });
+            }
 
-            res.json({ message: 'Transfer successful', savingsAccount });
+            await logActivity(credited._id, userId, {
+                type: 'income',
+                amount: numericAmount,
+                description: 'Wallet to savings transfer',
+                walletId
+            });
+
+            res.json({ message: 'Transfer successful', savingsAccount: credited });
         } catch (error) {
             res.status(500).json({ error: 'Transfer failed', details: error.message });
         }
@@ -127,18 +182,16 @@ class SavingsAccountController {
         let session = null;
         let targetWalletId = null;
         let operationId = new ObjectId().toString(); // Unique ID for tracking this operation
+        // What has been changed so far, so a failure without a transaction session can be undone
+        let claimedAccount = null;
+        let creditedWallet = null;
         
         try {
             if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Starting deletion process`);
             
-            // Check if we can use transactions (requires replica set)
-            const useTransaction = process.env.MONGODB_REPLICA_SET || false;
-            
-            // Start a MongoDB session for transaction
-            if (useTransaction) {
-                session = await mongoose.startSession();
-                session.startTransaction();
-            }
+            // Start a MongoDB session for transaction (null on a standalone server)
+            session = await startTransactionSession();
+            const sessionOptions = session ? { session } : {};
             
             // Get parameters from request
             const { id } = req.params;
@@ -166,30 +219,24 @@ class SavingsAccountController {
             
             if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Deleting account ${id} with transfer to wallet ${transferToWalletId || 'none'}`);
             
-            // Check if account is already deleted
-            const existingAccount = await SavingsAccount.findOne({ 
-                _id: id,
-                userId: userObjectId,
-                isActive: false
-            }).session(session);
+            // Close the account in one atomic step. The document it returns holds the balance that
+            // has to move, so a deposit landing mid-delete cannot be lost
+            const savingsAccount = await SavingsAccount.findOneAndUpdate(
+                { _id: id, userId: userObjectId, isActive: true },
+                { $set: { isActive: false, balance: 0, deletedAt: new Date() } },
+                { new: false, ...sessionOptions }
+            );
             
-            if (existingAccount) {
-                if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Account ${id} is already deleted`);
-                throw new Error('Account is already deleted');
-            }
-            
-            // Find the savings account to delete with a lock to prevent concurrent modifications
-            const savingsAccount = await SavingsAccount.findOne({ 
-                _id: id, 
-                userId: userObjectId,
-                isActive: true
-            }).session(session);
-            
-            // Check if savings account exists
             if (!savingsAccount) {
+                const alreadyDeleted = await SavingsAccount.exists({ _id: id, userId: userObjectId, isActive: false });
+                if (alreadyDeleted) {
+                    if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Account ${id} is already deleted`);
+                    throw new Error('Account is already deleted');
+                }
                 logger.error(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Savings account not found: ${id}`);
                 throw new Error('Savings account not found');
             }
+            claimedAccount = savingsAccount;
             
             const remainingBalance = parseFloat((Number(savingsAccount.balance || 0)).toFixed(2));
             const accountName = savingsAccount.name;
@@ -217,9 +264,10 @@ class SavingsAccountController {
                         const newCategory = new Category({
                             userId: userObjectId,
                             name: "Account Closure",
+                            type: 'income',
                             description: "Funds from closed accounts"
                         });
-                        accountClosureCategory = await newCategory.save({ session });
+                        accountClosureCategory = await newCategory.save(sessionOptions);
                     }
                 }
                 
@@ -244,10 +292,11 @@ class SavingsAccountController {
                     // No wallet specified, find or create a system wallet
                     try {
                         const systemWalletUtil = require('../utils/systemWalletUtil');
+                        // 0: the balance is credited below, and the util would credit it a second time
                         targetWallet = await systemWalletUtil.findOrCreateTargetWallet(
                             userObjectId, 
                             null, // No wallet to exclude
-                            remainingBalance,
+                            0,
                             session
                         );
                     } catch (walletError) {
@@ -265,49 +314,27 @@ class SavingsAccountController {
                 // Store the target wallet ID for the response
                 targetWalletId = targetWallet._id;
                 
-                // Update target wallet balance
-                const oldWalletBalance = targetWallet.balance;
-                targetWallet.balance = parseFloat((Number(targetWallet.balance || 0) + remainingBalance).toFixed(2));
-                await targetWallet.save({ session });
+                // Credit the target wallet
+                await Wallet.updateOne({ _id: targetWallet._id, userId: userObjectId }, { $inc: { balance: remainingBalance } }, sessionOptions);
+                creditedWallet = { id: targetWallet._id, amount: remainingBalance };
                 
-                if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Wallet balance updated from ${oldWalletBalance} to ${targetWallet.balance}`);
+                if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Wallet ${targetWallet._id} credited with ${remainingBalance}`);
                 
-                // Record the transaction
+                // Record the transaction (the schema stores the category as categoryId)
                 const transaction = new Transaction({
                     userId: userObjectId,
                     amount: remainingBalance,
                     type: 'transfer',
-                    category: accountClosureCategory._id,
+                    categoryId: accountClosureCategory._id,
                     description: `Transferred from deleted savings account: ${accountName}`,
-                    savingsAccountId: id,
                     walletId: targetWallet._id,
                     date: new Date(),
                 });
                 
-                await transaction.save({ session });
+                await transaction.save(sessionOptions);
                 
                 if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Transaction recorded for ${remainingBalance}`);
             }
-            
-            // Mark the savings account as deleted instead of completely removing it
-            const updateResult = await SavingsAccount.updateOne(
-                { _id: id, userId: userObjectId, isActive: true },
-                { 
-                    $set: { 
-                        isActive: false,
-                        balance: 0,
-                        deletedAt: new Date(),
-                        status: 'deleted'
-                    } 
-                }
-            ).session(session);
-            
-            if (updateResult.modifiedCount !== 1) {
-                logger.error(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Failed to update account status, modified count: ${updateResult.modifiedCount}`);
-                throw new Error('Failed to mark savings account as deleted');
-            }
-            
-            if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Savings account ${id} marked as deleted`);
             
             // Commit the transaction
             if (session) {
@@ -334,6 +361,21 @@ class SavingsAccountController {
                     if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Transaction aborted`);
                 } catch (sessionError) {
                     logger.error(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Error aborting transaction: ${sessionError.message}`);
+                }
+            } else {
+                // No transaction to roll back, so undo the steps that already happened
+                try {
+                    if (creditedWallet) {
+                        await Wallet.updateOne({ _id: creditedWallet.id }, { $inc: { balance: -creditedWallet.amount } });
+                    }
+                    if (claimedAccount) {
+                        await SavingsAccount.updateOne(
+                            { _id: claimedAccount._id },
+                            { $set: { isActive: true, balance: claimedAccount.balance }, $unset: { deletedAt: 1 } }
+                        );
+                    }
+                } catch (undoError) {
+                    logger.error(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Could not undo partial delete: ${undoError.message}`);
                 }
             }
             
@@ -382,6 +424,8 @@ class SavingsAccountController {
                 updates.automation = req.body.automation;
             }
 
+            Object.assign(updates, pickProfileFields(req.body));
+
             if (Object.keys(updates).length === 0) {
                 return res.status(400).json({ error: 'No valid fields provided for update' });
             }
@@ -400,35 +444,61 @@ class SavingsAccountController {
         }
     }
 
+    // Only the description and date of a logged entry can be edited: changing the
+    // amount or type here would put the account balance out of sync with its history.
     static async updateTransaction(req, res) {
         try {
             const userId = getAuthenticatedUserId(req);
             const transactionId = req.params.id;
-            const account = await SavingsAccount.findOne({
-                userId,
-                isActive: true,
-                'transactions._id': transactionId
-            });
+
+            if (!ObjectId.isValid(transactionId)) {
+                return res.status(400).json({ error: 'Invalid transaction ID format' });
+            }
+
+            const updates = {};
+            if (typeof req.body.description === 'string') {
+                updates['transactions.$.description'] = req.body.description.trim().slice(0, 200);
+            }
+            if (req.body.date) {
+                const parsedDate = new Date(req.body.date);
+                if (Number.isNaN(parsedDate.getTime())) {
+                    return res.status(400).json({ error: 'Invalid date format' });
+                }
+                updates['transactions.$.date'] = parsedDate;
+            }
+
+            if (Object.keys(updates).length === 0) {
+                return res.status(400).json({ error: 'Only the description and date of a savings transaction can be changed' });
+            }
+
+            const account = await SavingsAccount.findOneAndUpdate(
+                { userId, isActive: true, 'transactions._id': transactionId },
+                { $set: updates },
+                { new: true }
+            );
             if (!account) {
                 return res.status(404).json({ error: 'Savings transaction not found' });
             }
 
-            const transaction = account.transactions.id(transactionId);
-            if (!transaction) {
-                return res.status(404).json({ error: 'Transaction not found' });
-            }
-
-            const allowedUpdates = ['amount', 'type', 'description', 'date', 'category', 'walletId'];
-            allowedUpdates.forEach((field) => {
-                if (field in req.body) {
-                    transaction[field] = req.body[field];
-                }
-            });
-
-            await account.save();
             res.json(account);
         } catch (error) {
             res.status(400).json({ error: 'Failed to update transaction' });
+        }
+    }
+
+    static async getSavingsTransactions(req, res) {
+        try {
+            const userId = getAuthenticatedUserId(req);
+            const accounts = await SavingsAccount.find({ userId, isActive: true }).select('name transactions');
+            const entries = accounts.flatMap((account) => account.transactions.map((entry) => ({
+                ...entry.toObject(),
+                savingsAccountId: account._id,
+                accountName: account.name
+            })));
+            entries.sort((a, b) => new Date(b.date) - new Date(a.date));
+            res.json(entries);
+        } catch (error) {
+            res.status(500).json({ error: 'Failed to get savings transactions' });
         }
     }
 
@@ -491,6 +561,14 @@ class SavingsAccountController {
                 return res.status(404).json({ error: 'Savings account not found' });
             }
 
+            await logActivity(accountId, userId, {
+                type: 'income',
+                amount: numericAmount,
+                description: typeof req.body.description === 'string' ? req.body.description.trim().slice(0, 200) : 'Deposit',
+                date: parseActivityDate(req.body.date),
+                walletId
+            });
+
             res.json({ message: 'Deposit successful', account: accountUpdate });
         } catch (error) {
             res.status(500).json({ error: 'Deposit failed', details: error.message });
@@ -524,6 +602,7 @@ class SavingsAccountController {
                     $inc: { balance: -numericAmount }  // Atomic decrement
                 },
                 { 
+                    new: true,
                     runValidators: true 
                 }
             );
@@ -555,6 +634,14 @@ class SavingsAccountController {
                 );
                 return res.status(404).json({ error: 'Wallet not found' });
             }
+
+            await logActivity(accountId, userId, {
+                type: 'expense',
+                amount: numericAmount,
+                description: typeof req.body.description === 'string' ? req.body.description.trim().slice(0, 200) : 'Withdrawal',
+                date: parseActivityDate(req.body.date),
+                walletId
+            });
 
             res.json({ message: 'Withdrawal successful', account: accountUpdate });
         } catch (error) {
@@ -629,9 +716,23 @@ class SavingsAccountController {
                 return res.status(404).json({ error: 'Destination account not found' });
             }
             
+            const transferNote = typeof req.body.description === 'string' ? req.body.description.trim().slice(0, 200) : '';
+            await logActivity(fromAccountId, userId, {
+                type: 'transfer',
+                amount: numericAmount,
+                description: transferNote || `Transfer to ${toAccountUpdate.name}`,
+                counterpartAccountId: toAccountId
+            });
+            await logActivity(toAccountId, userId, {
+                type: 'transfer',
+                amount: numericAmount,
+                description: transferNote || `Transfer from ${fromAccountUpdate.name}`,
+                counterpartAccountId: fromAccountId
+            });
+
             // Refresh documents for response
             const fromAccount = await SavingsAccount.findById(fromAccountId);
-            const toAccount = toAccountUpdate;
+            const toAccount = await SavingsAccount.findById(toAccountId);
             
             res.json({ 
                 message: 'Transfer successful', 

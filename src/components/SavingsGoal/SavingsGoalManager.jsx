@@ -11,6 +11,7 @@ import SavingsProgressChart from './savingsProgressChart';
 import SavingsRecommendations from './savingsRecommendations';
 import RecommendationCard from './recommendationCard';
 import NewGoalCard from './NewGoalCard';
+import SavingsGoalCard from './savingsGoalCard';
 import Confetti from 'react-confetti';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Target, Loader2 } from 'lucide-react';

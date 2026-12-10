@@ -22,7 +22,7 @@ const AdminAuditTrail = () => {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [filterParams]);
 
   useEffect(() => {
     const loadAuditStatistics = async () => {
@@ -43,9 +43,9 @@ const AdminAuditTrail = () => {
 
   const fetchData = async () => {
     try {
-      setLoading(true);
+      const params = Object.fromEntries(Object.entries(filterParams).filter(([, value]) => value));
       const [logs, integrity] = await Promise.all([
-        adminService.getAuditLogs(),
+        adminService.getAuditLogs(params),
         adminService.getIntegrityStatus()
       ]);
       setAuditLogs(logs);

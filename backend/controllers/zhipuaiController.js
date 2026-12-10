@@ -212,13 +212,6 @@ If the user is asking about your capabilities, explain that you're an AI assista
                     const Budget = require('../models/Budget');
                     const budgetCount = await Budget.countDocuments({ userId });
                     logger.debug(`[ZhipuaiController - sendMessage][${requestId}] Direct budget count from DB: ${budgetCount}`);
-                    
-                    // Sample a budget document to check if userId field matches expected format
-                    const sampleBudget = await Budget.findOne({}).lean();
-                    if (sampleBudget) {
-                        logger.debug(`[ZhipuaiController - sendMessage][${requestId}] Sample budget userId: ${sampleBudget.userId}, type: ${typeof sampleBudget.userId}`);
-                        logger.debug(`[ZhipuaiController - sendMessage][${requestId}] Requested userId: ${userId}, type: ${typeof userId}`);
-                    }
                 } catch (dbError) {
                     logger.error(`[ZhipuaiController - sendMessage][${requestId}] Database check error: ${dbError.message}`);
                 }
@@ -287,16 +280,18 @@ Additional instructions:
 
         logger.debug(`[ZhipuaiController - sendMessage][${requestId}] Sending request to AI service`);
         
+        let controllerTimer = null;
         try {
             // Add timeout to prevent hanging requests
             const aiResponsePromise = aiClient.send(aiInput, { timeoutMs: 25000 });
             
             // Use Promise.race to implement a controller-level timeout
             const timeoutPromise = new Promise((_, reject) => {
-                setTimeout(() => reject(new Error('Controller timeout exceeded')), 28000);
+                controllerTimer = setTimeout(() => reject(new Error('Controller timeout exceeded')), 28000);
             });
             
             const aiResponse = await Promise.race([aiResponsePromise, timeoutPromise]);
+            clearTimeout(controllerTimer);
             logger.debug(`[ZhipuaiController - sendMessage][${requestId}] AI response received (${aiResponse.length} chars): ${aiResponse.substring(0, 200)}${aiResponse.length > 200 ? '...' : ''}`);
             
             // Validate AI response
@@ -334,6 +329,7 @@ Additional instructions:
                 return; // Return without sending another response
             }
         } catch (aiError) {
+            clearTimeout(controllerTimer);
             logger.error(`[ZhipuaiController - sendMessage][${requestId}] AI service error: ${aiError.message}`);
             
             // Check if response has already been sent
@@ -343,7 +339,7 @@ Additional instructions:
                         error: 'AI Service Timeout',
                         message: 'The AI service is currently experiencing high load. Please try again later.'
                     });
-                } else if (aiError.message.includes('401') || aiError.message.includes('Authentication') || aiError.message.includes('身份验证')) {
+                } else if (/401|authentication|No AI provider|API key|is not set|AI_PROVIDER/i.test(aiError.message) || aiError.message.includes('身份验证')) {
                     return res.status(503).json({
                         error: 'AI Service Authentication Error',
                         message: 'The AI service is currently unavailable. Please try again later.'
@@ -562,7 +558,7 @@ exports.getProactiveInsights = async (req, res, next) => {
                     insights.push({
                         type: 'warning',
                         title: 'Low Balance Alert',
-                        message: `Your ${wallet.name} wallet has a low balance of $${wallet.balance}`,
+                        message: `Your ${wallet.name} wallet has a low balance of $${Number(wallet.balance).toFixed(2)}`,
                         priority: 'high'
                     });
                 }
@@ -609,12 +605,10 @@ exports.getHealthMetrics = async (req, res, next) => {
             timestamp: new Date().toISOString(),
             services: {
                 database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
-                aiService: 'available'
+                aiService: aiClient.getProviderInfo().configured ? 'configured' : 'not configured'
             },
             metrics: {
-                uptime: process.uptime(),
-                memoryUsage: process.memoryUsage(),
-                version: process.version
+                uptime: process.uptime()
             }
         };
         

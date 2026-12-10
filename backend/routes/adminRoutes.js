@@ -11,7 +11,7 @@ const { fieldFilters } = require('../middleware/fieldFilterMiddleware');
 const router = express.Router();
 
 // Password regex: at least 8 chars, 1 uppercase, 1 lowercase, 1 number, 1 special char
-const PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/;
+const PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&_])[A-Za-z\d@$!%*?&_]{8,}$/;
 
 /**
  * Validation Middleware Functions
@@ -401,22 +401,6 @@ router.get(
 );
 
 /**
- * @route   GET /transactions/:id
- * @desc    Get detailed transaction information
- * @access  Admin only
- */
-router.get(
-    '/transactions/:id',
-    authMiddleware,
-    isAdmin,
-    sanitizationMiddleware,
-    adminRateLimiter,
-    validateTransactionId,
-    handleValidationErrors,
-    adminController.getTransactionDetails
-);
-
-/**
  * @route   GET /transactions/statistics
  * @desc    Get transaction statistics
  * @access  Admin only
@@ -430,6 +414,22 @@ router.get(
     validateDateRange,
     handleValidationErrors,
     adminController.getTransactionStatistics
+);
+
+/**
+ * @route   GET /transactions/:id
+ * @desc    Get detailed transaction information
+ * @access  Admin only
+ */
+router.get(
+    '/transactions/:id',
+    authMiddleware,
+    isAdmin,
+    sanitizationMiddleware,
+    adminRateLimiter,
+    validateTransactionId,
+    handleValidationErrors,
+    adminController.getTransactionDetails
 );
 
 /**
@@ -501,5 +501,8 @@ router.get(
     handleValidationErrors,
     adminController.getDetailedReport
 );
+
+// Disaster recovery, audit trail, security logs, access controls, performance and system settings
+router.use(require('./adminOpsRoutes'));
 
 module.exports = router;

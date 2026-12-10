@@ -1,7 +1,29 @@
 const speakeasy = require('speakeasy');
 const User = require('../models/User');
 const logger = require('../utils/logger');
-const { UnauthorizedError, ForbiddenError } = require('../utils/errorClasses');
+const { AuthenticationError, AuthorizationError } = require('../utils/errorClasses');
+
+// errorClasses exposes AuthenticationError (401) / AuthorizationError (403); keep the optional
+// detail payload (e.g. code: 'MFA_REQUIRED') so clients can still tell why the request was rejected
+class UnauthorizedError extends AuthenticationError {
+  constructor(message, details) {
+    super(message);
+    if (details) {
+      this.details = details;
+      if (details.code) this.code = details.code;
+    }
+  }
+}
+
+class ForbiddenError extends AuthorizationError {
+  constructor(message, details) {
+    super(message);
+    if (details) {
+      this.details = details;
+      if (details.code) this.code = details.code;
+    }
+  }
+}
 
 /**
  * MFA Verification Middleware
@@ -16,6 +38,18 @@ const mfaAttempts = new Map();
 const MFA_ATTEMPT_LIMIT = 3;
 const MFA_LOCKOUT_DURATION = 15 * 60 * 1000; // 15 minutes
 
+// Drop entries whose lockout has ended, otherwise one that is never revisited stays in memory forever
+const purgeExpiredAttempts = () => {
+  const now = Date.now();
+  for (const [userId, attempts] of mfaAttempts) {
+    const expired = attempts.lockedUntil ? now > attempts.lockedUntil : now - attempts.lastAttempt > 30 * 60 * 1000;
+    if (expired) mfaAttempts.delete(userId);
+  }
+};
+if (process.env.NODE_ENV !== 'test') {
+  setInterval(purgeExpiredAttempts, 10 * 60 * 1000).unref();
+}
+
 /**
  * Verify TOTP token
  * @param {string} token - TOTP token from user
@@ -27,7 +61,7 @@ const verifyTOTP = (token, secret) => {
     secret,
     encoding: 'base32',
     token,
-    window: 2 // Allow 2 time steps (±30 seconds)
+    window: 2 // Allow 2 time steps either side of now (±60 seconds)
   });
 };
 
@@ -202,16 +236,25 @@ const optionalMFAMiddleware = async (req, res, next) => {
     }
     
     // Verify MFA if provided
+    // Guesses made here count against the same lockout as the required check; otherwise any
+    // endpoint using the optional check would let a token be brute-forced without limit
+    if (checkLockout(userId).locked) {
+      req.mfaVerified = false;
+      return next();
+    }
+    
     const user = await User.findById(userId).select('+mfaSecret +mfaEnabled');
     
     if (user && user.mfaEnabled && user.mfaSecret) {
       const isValid = verifyTOTP(mfaToken, user.mfaSecret);
       
       if (isValid) {
+        clearAttempts(userId);
         req.mfaVerified = true;
         req.mfaVerifiedAt = new Date();
         logger.info('Optional MFA verification successful', { userId });
       } else {
+        recordFailedAttempt(userId);
         req.mfaVerified = false;
         logger.warn('Optional MFA verification failed', { userId });
       }

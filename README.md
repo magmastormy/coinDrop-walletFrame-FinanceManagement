@@ -44,6 +44,32 @@ WalletFrame-Budget is a sophisticated budget management application built using 
    npm test  
    ```
 
+## AI Providers
+The AI assistant works with OpenRouter, Groq or NVIDIA (build.nvidia.com). Pick one in `.env`:
+```bash
+AI_PROVIDER=openrouter        # or groq, or nvidia
+OPENROUTER_API_KEY=...        # GROQ_API_KEY / NVIDIA_API_KEY for the others
+AI_MODEL=meta-llama/llama-3.3-70b-instruct   # optional, applies to the selected provider
+```
+If `AI_PROVIDER` is empty, the first provider that has a key is used. Any other provider with a key is
+kept as an automatic fallback; set `AI_FALLBACK=false` to turn that off. Per-provider models can be set
+with `OPENROUTER_MODEL`, `GROQ_MODEL` and `NVIDIA_MODEL`.
+
+## Backend Tests
+```bash
+cd backend
+npm test
+```
+The tests start their own in-memory MongoDB, so no database setup is needed. Set `MONGO_TEST_URI` to use a real one.
+
+## Upgrading an Existing Database
+Databases created before the latest fixes need a one-off cleanup (drops the old global category-pattern
+index and removes `clerkId: null` from users). It is safe to run twice; `DRY_RUN=true` only reports.
+```bash
+cd backend
+MONGODB_URI=<your connection string> npm run migrate:indexes
+```
+
 ## Contributing
 Contributions are welcome! Please follow these steps:
 1. Fork the repository.

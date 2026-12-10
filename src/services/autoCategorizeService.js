@@ -10,8 +10,15 @@ class AutoCategorizeService {
 
     async initializePatterns() {
         try {
+            // One entry per category: { _id, name, patterns: [{ pattern, confidence }] }
             const response = await axiosInstance.get(`${this.baseURL}/patterns`);
-            this.transactionPatterns = new Map(Object.entries(response || {}));
+            const patterns = new Map();
+            (Array.isArray(response) ? response : []).forEach(category => {
+                (category.patterns || []).forEach(({ pattern }) => {
+                    if (pattern) patterns.set(pattern, { _id: category._id, name: category.name });
+                });
+            });
+            this.transactionPatterns = patterns;
         } catch (error) {
             logError('Failed to initialize categorization patterns:', error);
         }
@@ -19,7 +26,7 @@ class AutoCategorizeService {
 
     async suggestCategory(transaction) {
         try {
-            const response = await axiosInstance.post(`${this.baseURL}/suggest`, {
+            const response = await axiosInstance.post(`${this.baseURL}/auto-categorize/suggest`, {
                 description: transaction.description,
                 amount: transaction.amount,
                 merchant: transaction.merchant
@@ -31,23 +38,26 @@ class AutoCategorizeService {
         }
     }
 
+    // transactions: [{ description, amount, category }] where category is the chosen category id
     async trainModel(transactions) {
         try {
-            await axiosInstance.post(`${this.baseURL}/train`, { transactions });
+            await axiosInstance.post(`${this.baseURL}/auto-categorize/train`, { transactions });
         } catch (error) {
             logError('Failed to train categorization model:', error);
         }
     }
 
-    async batchCategorize(transactions) {
+    // Moves the given transactions into one category
+    async batchCategorize(transactionIds, categoryId) {
         try {
-            const response = await axiosInstance.post(`${this.baseURL}/batch-categorize`, {
-                transactions
+            const response = await axiosInstance.post(`${this.baseURL}/auto-categorize/batch`, {
+                transactionIds,
+                categoryId
             });
             return response;
         } catch (error) {
             logError('Failed to batch categorize transactions:', error);
-            return [];
+            return null;
         }
     }
 

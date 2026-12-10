@@ -1,3 +1,4 @@
+const { toIdString } = require('../utils/idUtils');
 const Transaction = require('../models/Transaction');
 const Wallet = require('../models/Wallet');
 const Budget = require('../models/Budget');
@@ -39,7 +40,11 @@ transactionQueue = null;
 async function processTransactionJob(job) {
     const startedAt = Date.now();
     try {
-        const { userId, amount, type, category, description, walletId, date, savingsAccountId, priority = 1 } = job.data;
+        const { userId, amount, type, category, description, walletId: rawWalletId, date, savingsAccountId, priority = 1 } = job.data;
+        const walletId = toIdString(rawWalletId);
+        if (rawWalletId && !walletId) {
+            throw new Error('Invalid wallet id');
+        }
         
         logger.info(`🔄 Processing transaction job ${job.id} with priority ${priority}`);
         
@@ -58,7 +63,7 @@ async function processTransactionJob(job) {
             try {
                 // Use circuit breaker for AI service calls
                 const suggestedCategory = await circuitBreakers.aiService.execute(
-                    () => CategoryService.suggestCategory(description),
+                    () => CategoryService.suggestCategory(description, userId),
                     () => 'Other' // Fallback category name if AI service fails
                 );
                 finalCategory = await CategoryService.handleCategory(suggestedCategory, userId);
@@ -72,34 +77,56 @@ async function processTransactionJob(job) {
             throw new Error('Please provide a category or description');
         }
 
-        // Create the transaction
+        const parsedAmount = parseFloat(amount);
+        if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+            throw new Error('Amount must be a positive number');
+        }
+
+        // Update the wallet first (atomically, with an overdraft guard) so a rejected
+        // expense never leaves an orphaned transaction behind
+        let wallet = null;
+        let walletDelta = 0;
+        if (walletId) {
+            walletDelta = type === 'expense' ? -parsedAmount : type === 'income' ? parsedAmount : 0;
+            walletDelta = Math.round(walletDelta * 100) / 100;
+
+            const walletFilter = { _id: walletId, userId, isActive: true };
+            if (walletDelta < 0) {
+                walletFilter.balance = { $gte: -walletDelta };
+            }
+
+            if (walletDelta !== 0) {
+                wallet = await Wallet.findOneAndUpdate(walletFilter, { $inc: { balance: walletDelta } }, { new: true });
+                if (!wallet) {
+                    throw new Error('Wallet not found or insufficient funds');
+                }
+            } else {
+                wallet = await Wallet.findOne(walletFilter);
+            }
+        }
+
+        // Create the transaction (the schema stores the category reference as categoryId)
         const transactionData = {
             userId,
-            amount: parseFloat(amount),
+            amount: parsedAmount,
             type,
-            category: finalCategory._id,
+            categoryId: finalCategory._id,
             description,
             walletId,
             savingsAccountId,
-            date: date || new Date(),
-            status: 'completed'
+            date: date || new Date()
         };
         
-        const transaction = new Transaction(transactionData);
-        await transaction.save();
-        
-        // Update wallet balance if provided
-        let wallet = null;
-        if (walletId) {
-            wallet = await Wallet.findOne({ _id: walletId, userId, isActive: true });
-            if (wallet) {
-                if (type === 'expense') {
-                    wallet.balance -= parseFloat(amount);
-                } else if (type === 'income') {
-                    wallet.balance += parseFloat(amount);
-                }
-                await wallet.save();
+        let transaction;
+        try {
+            transaction = new Transaction(transactionData);
+            await transaction.save();
+        } catch (saveError) {
+            // Roll the wallet change back so balances stay consistent
+            if (walletDelta !== 0) {
+                await Wallet.updateOne({ _id: walletId, userId }, { $inc: { balance: -walletDelta } });
             }
+            throw saveError;
         }
 
         // Update budget (if category and walletId are provided)
@@ -111,7 +138,7 @@ async function processTransactionJob(job) {
                     walletId
                 });
                 if (matchingBudget) {
-                    await matchingBudget.updateTotalSpent(amount, type);
+                    await matchingBudget.updateTotalSpent(parsedAmount, type);
                 }
             } catch (budgetError) {
                 logger.error(`Budget update failed: ${budgetError.message}`);

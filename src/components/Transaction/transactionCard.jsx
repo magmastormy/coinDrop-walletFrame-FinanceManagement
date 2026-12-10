@@ -3,6 +3,7 @@ import PropTypes from 'prop-types';
 import { motion } from 'framer-motion';
 import { Edit2, Trash2, ArrowUpRight, ArrowDownLeft } from 'lucide-react';
 import Button from '../ui/Button';
+import Card from '../ui/Card';
 import { cn } from '../../lib/utils';
 
 const TransactionCard = ({ transaction, onEdit, onDelete }) => {

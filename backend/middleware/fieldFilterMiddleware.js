@@ -10,7 +10,7 @@ const ALLOWED_FIELDS = {
   transaction: {
     create: ['amount', 'type', 'category', 'description', 'walletId', 'savingsAccountId', 'date'],
     update: ['amount', 'type', 'category', 'description', 'walletId', 'savingsAccountId', 'date'],
-    query: ['page', 'limit', 'type', 'category', 'walletId', 'startDate', 'endDate', 'minAmount', 'maxAmount', 'sortBy', 'sortOrder', 'search']
+    query: ['page', 'limit', 'type', 'category', 'walletId', 'userId', 'startDate', 'endDate', 'minAmount', 'maxAmount', 'sortBy', 'sortOrder', 'search']
   },
   // Category fields
   category: {
@@ -38,8 +38,15 @@ const ALLOWED_FIELDS = {
   },
   // Savings Goal fields
   savingsGoal: {
-    create: ['name', 'targetAmount', 'currentAmount', 'targetDate', 'category', 'color', 'icon'],
-    update: ['name', 'targetAmount', 'currentAmount', 'targetDate', 'category', 'color', 'icon'],
+    create: ['name', 'targetAmount', 'deadline', 'description', 'targetDate', 'category', 'color', 'icon'],
+    update: ['name', 'targetAmount', 'deadline', 'description', 'targetDate', 'category', 'color', 'icon'],
+    contribute: ['amount', 'sourceType', 'sourceId', 'walletId', 'date', 'operationId'],
+    query: ['page', 'limit', 'search', 'sortBy', 'sortOrder']
+  },
+  // Education fields
+  education: {
+    create: ['title', 'details', 'images', 'featuredImage'],
+    update: ['title', 'details', 'category', 'images', 'featuredImage'],
     query: ['page', 'limit', 'search', 'sortBy', 'sortOrder']
   },
   // User profile fields
@@ -51,7 +58,7 @@ const ALLOWED_FIELDS = {
   adminUser: {
     create: ['username', 'email', 'password', 'firstName', 'lastName', 'role', 'isVerified'],
     update: ['username', 'email', 'firstName', 'lastName', 'role', 'isVerified', 'profilePicture'],
-    query: ['page', 'limit', 'role', 'isVerified', 'search', 'sortBy', 'sortOrder']
+    query: ['page', 'limit', 'role', 'isVerified', 'search', 'includeDeleted', 'sortBy', 'sortOrder']
   },
   // Report fields
   report: {
@@ -159,7 +166,13 @@ const fieldFilters = {
   // Savings Goals
   savingsGoalCreate: createFieldFilter('savingsGoal', 'create'),
   savingsGoalUpdate: createFieldFilter('savingsGoal', 'update'),
+  savingsGoalContribute: createFieldFilter('savingsGoal', 'contribute'),
   savingsGoalQuery: createFieldFilter('savingsGoal', 'query'),
+
+  // Education
+  educationCreate: createFieldFilter('education', 'create'),
+  educationUpdate: createFieldFilter('education', 'update'),
+  educationQuery: createFieldFilter('education', 'query'),
   
   // User Profile
   userProfileUpdate: createFieldFilter('userProfile', 'update'),

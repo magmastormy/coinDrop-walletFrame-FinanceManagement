@@ -8,11 +8,12 @@ const validator = require('validator');
 const { encrypt, decrypt } = require('../utils/encryption');
 
 const UserSchema = new mongoose.Schema({
+    // No default: a sparse unique index only skips documents where the field is missing.
+    // A stored null is indexed, so a default of null limits the app to ONE non-Clerk user.
     clerkId: {
         type: String,
         unique: true,
-        sparse: true,
-        default: null
+        sparse: true
     },
     username: {
         type: String,
@@ -42,7 +43,7 @@ const UserSchema = new mongoose.Schema({
         validate: {
             validator: function(password) {
                 if (!password) return true;
-                return /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/.test(password);
+                return /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&_])[A-Za-z\d@$!%*?&_]{8,}$/.test(password);
             },
             message: 'Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character'
         },
@@ -63,6 +64,11 @@ const UserSchema = new mongoose.Schema({
         enum: ['user', 'admin'],
         default: 'user'
     },
+    // Fine-grained roles from the access-control system (see models/Role.js); `role` above stays the coarse user/admin switch
+    roles: [{
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Role'
+    }],
     profilePicture: {
         type: String,
         default: 'default-avatar.png'
@@ -93,6 +99,18 @@ const UserSchema = new mongoose.Schema({
             default: Date.now
         }
     }],
+    // Soft delete, authMiddleware rejects users with deletedAt
+    isDeleted: {
+        type: Boolean,
+        default: false
+    },
+    deletedAt: {
+        type: Date
+    },
+    deletedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User'
+    },
     lastLogin: {
         type: Date
     },
@@ -241,8 +259,6 @@ UserSchema.virtual('decryptedPhone').get(function() {
 });
 
 // Indexes for performance
-UserSchema.index({ email: 1 });
-UserSchema.index({ username: 1 });
 UserSchema.index({ role: 1 });
 UserSchema.index({ isVerified: 1 });
 UserSchema.index({ lastLogin: -1 });

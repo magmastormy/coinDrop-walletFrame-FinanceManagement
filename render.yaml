@@ -40,7 +40,15 @@ services:
         sync: false
       - key: CLOUDINARY_API_SECRET
         sync: false
-      # NVIDIA API (AI features)
+      # AI features: pick a provider (openrouter | groq | nvidia) and set its key
+      - key: AI_PROVIDER
+        value: openrouter
+      - key: AI_MODEL
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
       - key: NVIDIA_API_KEY
         sync: false
       # Redis (OPTIONAL - only set if you have a Redis service)

@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { normalizeIP, isIPInCIDR } = require('../utils/ipUtils');
 const credentialEncryptionService = require('../services/credentialEncryptionService');
 const logger = require('../utils/logger');
 
@@ -256,8 +257,9 @@ ThirdPartyIntegrationSchema.pre('save', async function (next) {
   try {
     this.updatedAt = new Date();
 
-    // Encrypt credentials if they exist and are not already encrypted
-    if (this.credentials && typeof this.credentials === 'object' && !this.isModified('encryptedCredentials')) {
+    // Encrypt credentials if they are set. setCredentials() clears encryptedCredentials to force
+    // re-encryption, so that field being modified must not stop the new credentials being encrypted
+    if (this.credentials && typeof this.credentials === 'object') {
       logger.info('Encrypting credentials for integration', { integrationId: this._id });
 
       const encryptionResult = credentialEncryptionService.encrypt(this.credentials);
@@ -356,7 +358,7 @@ ThirdPartyIntegrationSchema.methods.isIPAllowed = function (ip) {
       // CIDR notation check
       return this._isIPInCIDR(ip, allowedIP);
     }
-    return ip === allowedIP;
+    return normalizeIP(ip) === normalizeIP(allowedIP);
   });
 };
 
@@ -365,18 +367,7 @@ ThirdPartyIntegrationSchema.methods.isIPAllowed = function (ip) {
  * @private
  */
 ThirdPartyIntegrationSchema.methods._isIPInCIDR = function (ip, cidr) {
-  const [range, bits = 32] = cidr.split('/');
-  const mask = parseInt(bits);
-
-  const ipParts = ip.split('.').map(Number);
-  const rangeParts = range.split('.').map(Number);
-
-  const ipInt = (ipParts[0] << 24) | (ipParts[1] << 16) | (ipParts[2] << 8) | ipParts[3];
-  const rangeInt = (rangeParts[0] << 24) | (rangeParts[1] << 16) | (rangeParts[2] << 8) | rangeParts[3];
-
-  const maskInt = -1 << (32 - mask);
-
-  return (ipInt & maskInt) === (rangeInt & maskInt);
+  return isIPInCIDR(ip, cidr);
 };
 
 /**

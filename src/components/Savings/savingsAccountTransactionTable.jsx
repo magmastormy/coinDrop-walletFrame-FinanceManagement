@@ -54,10 +54,11 @@ const SavingsAccountTransactionTable = ({ accountId, wallets = [], savingsAccoun
     const handleUpdateTransaction = async (updatedTransaction) => {
         try {
             dispatch(setLoading(true));
-            await savingsAccountService.updateTransaction(updatedTransaction._id, updatedTransaction);
-            setTransactions(prev => prev.map(t =>
-                t._id === updatedTransaction._id ? updatedTransaction : t
-            ));
+            const updatedAccount = await savingsAccountService.updateTransaction(updatedTransaction._id, {
+                description: updatedTransaction.description,
+                date: updatedTransaction.date
+            });
+            setTransactions(updatedAccount?.transactions || []);
             setEditModalOpen(false);
         } catch (err) {
             logError('Error updating transaction:', err);

@@ -1,5 +1,4 @@
 const mongoose = require('mongoose');
-const bcrypt = require('bcryptjs');
 const { performance } = require('perf_hooks');
 
 // Models
@@ -47,6 +46,33 @@ const buildPagination = (total, page, limit) => ({
     totalPages: Math.ceil(total / limit)
 });
 
+// Query strings arrive as text, so paging is parsed and bounded before it reaches skip/limit
+const parsePaging = (query, defaultLimit = 10, maxLimit = 100) => {
+    const page = Math.max(parseInt(query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(query.limit, 10) || defaultLimit, 1), maxLimit);
+    return { page, limit, skip: (page - 1) * limit };
+};
+
+// Sorting by an arbitrary field would let an admin order users by password hash
+const parseSort = (query, allowed, fallback = 'createdAt') => {
+    const sortBy = allowed.includes(query.sortBy) ? query.sortBy : fallback;
+    return { [sortBy]: query.sortOrder === 'asc' ? 1 : -1 };
+};
+
+const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const parseDate = (value, field) => {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) {
+        throw new ValidationError(`Invalid ${field}`);
+    }
+    return date;
+};
+
+const USER_SORT_FIELDS = ['createdAt', 'updatedAt', 'username', 'email', 'firstName', 'lastName', 'role', 'lastLogin', 'isVerified'];
+const TRANSACTION_SORT_FIELDS = ['createdAt', 'date', 'amount', 'type'];
+const USER_UPDATE_FIELDS = ['username', 'email', 'firstName', 'lastName', 'role', 'isVerified', 'profilePicture'];
+
 const adminController = {
     /**
      * Get dashboard overview
@@ -60,13 +86,14 @@ const adminController = {
             logger.info('Fetching dashboard overview', { adminId });
 
             // Get total users count
-            const totalUsers = await User.countDocuments();
+            const totalUsers = await User.countDocuments({ isDeleted: { $ne: true } });
 
             // Get active users (last login within 30 days)
             const thirtyDaysAgo = new Date();
             thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
             const activeUsers = await User.countDocuments({
-                lastLogin: { $gte: thirtyDaysAgo }
+                lastLogin: { $gte: thirtyDaysAgo },
+                isDeleted: { $ne: true }
             });
 
             // Get total transactions count
@@ -87,7 +114,7 @@ const adminController = {
                 .sort({ createdAt: -1 })
                 .limit(5)
                 .populate('userId', 'username firstName lastName email')
-                .populate('category', 'name color icon')
+                .populate('categoryId', 'name color icon')
                 .lean();
 
             // Log VIEW action on SYSTEM entity
@@ -237,23 +264,20 @@ const adminController = {
         const adminId = req.user?.userId || req.authUserId;
 
         try {
-            const {
-                page = 1,
-                limit = 10,
-                role,
-                isVerified,
-                search,
-                sortBy = 'createdAt',
-                sortOrder = 'desc'
-            } = req.query;
+            const { role, isVerified, search, includeDeleted } = req.query;
+            const { page, limit, skip } = parsePaging(req.query);
 
             logger.info('Listing users', { adminId, page, limit, role, isVerified });
 
-            // Build filter object
+            // Build filter object, removed users are hidden unless asked for
             const filter = {};
 
+            if (includeDeleted !== 'true') {
+                filter.isDeleted = { $ne: true };
+            }
+
             if (role) {
-                filter.role = role;
+                filter.role = String(role);
             }
 
             if (isVerified !== undefined) {
@@ -261,24 +285,23 @@ const adminController = {
             }
 
             if (search) {
+                const pattern = escapeRegExp(String(search).slice(0, 100));
                 filter.$or = [
-                    { username: { $regex: search, $options: 'i' } },
-                    { email: { $regex: search, $options: 'i' } },
-                    { firstName: { $regex: search, $options: 'i' } },
-                    { lastName: { $regex: search, $options: 'i' } }
+                    { username: { $regex: pattern, $options: 'i' } },
+                    { email: { $regex: pattern, $options: 'i' } },
+                    { firstName: { $regex: pattern, $options: 'i' } },
+                    { lastName: { $regex: pattern, $options: 'i' } }
                 ];
             }
 
-            // Build sort object
-            const sort = {};
-            sort[sortBy] = sortOrder === 'asc' ? 1 : -1;
+            const sort = parseSort(req.query, USER_SORT_FIELDS);
 
             // Execute queries in parallel
             const [users, totalUsers] = await Promise.all([
                 User.find(filter)
                     .sort(sort)
-                    .skip((page - 1) * limit)
-                    .limit(parseInt(limit))
+                    .skip(skip)
+                    .limit(limit)
                     .select('-password -tokens')
                     .lean(),
                 User.countDocuments(filter)
@@ -353,7 +376,7 @@ const adminController = {
             const transactions = await Transaction.find({ userId: id })
                 .sort({ createdAt: -1 })
                 .limit(10)
-                .populate('category', 'name color icon')
+                .populate('categoryId', 'name color icon')
                 .populate('walletId', 'name type balance')
                 .lean();
 
@@ -427,7 +450,7 @@ const adminController = {
 
             // Check for duplicate email/username
             const existingUser = await User.findOne({
-                $or: [{ username }, { email }]
+                $or: [{ username: String(username) }, { email: String(email).toLowerCase() }]
             });
 
             if (existingUser) {
@@ -435,19 +458,15 @@ const adminController = {
                 throw new ConflictError(`User with this ${conflictField} already exists`);
             }
 
-            // Hash password using bcrypt
-            const salt = await bcrypt.genSalt(12);
-            const hashedPassword = await bcrypt.hash(password, salt);
-
-            // Create new user
+            // Create new user, the User model validates and hashes the password on save
             const newUser = new User({
                 username,
                 email,
-                password: hashedPassword,
+                password,
                 firstName,
                 lastName,
                 role: role || 'user',
-                isVerified: isVerified || false
+                isVerified: isVerified === true
             });
 
             await newUser.save();
@@ -524,19 +543,16 @@ const adminController = {
             delete originalData.password;
             delete originalData.tokens;
 
-            const updates = req.body;
+            // Only profile fields can be changed here, never the password, tokens or lock state
+            const updates = Object.fromEntries(
+                Object.entries(req.body || {}).filter(([key]) => USER_UPDATE_FIELDS.includes(key))
+            );
 
-            // Prevent updating password through this endpoint
-            if (updates.password) {
-                delete updates.password;
+            if (String(id) === String(adminId) && updates.role && updates.role !== user.role) {
+                throw new ValidationError('You cannot change your own role');
             }
 
-            // Apply updates
-            Object.keys(updates).forEach(key => {
-                if (key !== '_id' && key !== 'createdAt') {
-                    user[key] = updates[key];
-                }
-            });
+            Object.assign(user, updates);
 
             await user.save();
 
@@ -601,10 +617,14 @@ const adminController = {
                 throw new ValidationError('Invalid user ID format');
             }
 
+            if (String(id) === String(adminId)) {
+                throw new ValidationError('You cannot delete your own account');
+            }
+
             // Get user before deletion for audit
             const user = await User.findById(id);
 
-            if (!user) {
+            if (!user || user.deletedAt) {
                 throw new NotFoundError('User not found', 'USER');
             }
 
@@ -617,6 +637,7 @@ const adminController = {
             user.isDeleted = true;
             user.deletedAt = new Date();
             user.deletedBy = adminId;
+            user.tokens = [];
             await user.save();
 
             // Alternatively, for hard delete with cascade:
@@ -672,17 +693,10 @@ const adminController = {
         const adminId = req.user?.userId || req.authUserId;
 
         try {
-            const {
-                page = 1,
-                limit = 10,
-                type,
-                userId,
-                startDate,
-                endDate,
-                category,
-                sortBy = 'createdAt',
-                sortOrder = 'desc'
-            } = req.query;
+            const { type, userId, startDate, endDate } = req.query;
+            // The route validates categoryId, older callers send category
+            const category = req.query.categoryId || req.query.category;
+            const { page, limit, skip } = parsePaging(req.query);
 
             logger.info('Listing transactions', { adminId, page, limit, type, userId });
 
@@ -690,7 +704,7 @@ const adminController = {
             const filter = {};
 
             if (type) {
-                filter.type = type;
+                filter.type = String(type);
             }
 
             if (userId) {
@@ -703,10 +717,10 @@ const adminController = {
             if (startDate || endDate) {
                 filter.createdAt = {};
                 if (startDate) {
-                    filter.createdAt.$gte = new Date(startDate);
+                    filter.createdAt.$gte = parseDate(startDate, 'startDate');
                 }
                 if (endDate) {
-                    filter.createdAt.$lte = new Date(endDate);
+                    filter.createdAt.$lte = parseDate(endDate, 'endDate');
                 }
             }
 
@@ -714,21 +728,19 @@ const adminController = {
                 if (!mongoose.Types.ObjectId.isValid(category)) {
                     throw new ValidationError('Invalid category ID format');
                 }
-                filter.category = category;
+                filter.categoryId = category;
             }
 
-            // Build sort object
-            const sort = {};
-            sort[sortBy] = sortOrder === 'asc' ? 1 : -1;
+            const sort = parseSort(req.query, TRANSACTION_SORT_FIELDS);
 
             // Execute queries in parallel
             const [transactions, totalTransactions] = await Promise.all([
                 Transaction.find(filter)
                     .sort(sort)
-                    .skip((page - 1) * limit)
-                    .limit(parseInt(limit))
+                    .skip(skip)
+                    .limit(limit)
                     .populate('userId', 'username email firstName lastName')
-                    .populate('category', 'name color icon')
+                    .populate('categoryId', 'name color icon')
                     .populate('walletId', 'name type')
                     .lean(),
                 Transaction.countDocuments(filter)
@@ -793,11 +805,9 @@ const adminController = {
             // Get transaction with populated details
             const transaction = await Transaction.findById(id)
                 .populate('userId', 'username email firstName lastName')
-                .populate('category', 'name color icon')
-                .populate('subcategory', 'name color icon')
+                .populate('categoryId', 'name color icon')
                 .populate('walletId', 'name type balance currency')
-                .populate('fromWalletId', 'name type')
-                .populate('toWalletId', 'name type')
+                .populate('savingsGoalId', 'name targetAmount currentAmount')
                 .lean();
 
             if (!transaction) {
@@ -858,10 +868,10 @@ const adminController = {
             if (startDate || endDate) {
                 filter.createdAt = {};
                 if (startDate) {
-                    filter.createdAt.$gte = new Date(startDate);
+                    filter.createdAt.$gte = parseDate(startDate, 'startDate');
                 }
                 if (endDate) {
-                    filter.createdAt.$lte = new Date(endDate);
+                    filter.createdAt.$lte = parseDate(endDate, 'endDate');
                 }
             }
 
@@ -869,7 +879,8 @@ const adminController = {
                 if (!mongoose.Types.ObjectId.isValid(userId)) {
                     throw new ValidationError('Invalid user ID format');
                 }
-                filter.userId = userId;
+                // Aggregation does not cast strings to ObjectId
+                filter.userId = new mongoose.Types.ObjectId(userId);
             }
 
             // Aggregate by type (income/expense)
@@ -890,7 +901,7 @@ const adminController = {
                 { $match: filter },
                 {
                     $group: {
-                        _id: '$category',
+                        _id: '$categoryId',
                         count: { $sum: 1 },
                         totalAmount: { $sum: '$amount' }
                     }
@@ -1065,14 +1076,12 @@ const adminController = {
             // Calculate response time
             const responseTime = performance.now() - startTime;
 
-            // Get request counts (if using metrics collector)
-            const requestCount = global.requestCount || 0;
-            const errorCount = global.errorCount || 0;
+            // Request counts since the server started, and the monitor's latest CPU sample
+            const opsMonitor = require('../utils/opsMonitor');
+            const { requests: requestCount, errors: errorCount } = opsMonitor.getTotals();
             const errorRate = requestCount > 0 ? ((errorCount / requestCount) * 100).toFixed(2) : 0;
-
-            // CPU usage
-            const cpuUsage = process.cpuUsage();
-            const cpuPercent = ((cpuUsage.user + cpuUsage.system) / 1000000).toFixed(2);
+            const sample = opsMonitor.getLatestSample() || {};
+            const cpuPercent = (sample.cpu || 0).toFixed(2);
 
             // Active connections (if available)
             const activeConnections = mongoose.connection.readyState === 1 ? 'connected' : 'disconnected';

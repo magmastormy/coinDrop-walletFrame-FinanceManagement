@@ -4,17 +4,22 @@
   "main": "server.js",
   "type": "commonjs",
   "scripts": {
-    "test": "jest --detectOpenHandles",
+    "test": "jest --forceExit",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
+    "migrate:indexes": "node scripts/migrateIndexesAndClerk.js",
     "start": "node server.js",
     "dev": "nodemon server.js"
   },
   "jest": {
-    "moduleNameMapper": {
-      "^supertest$": "<rootDir>/tests/mocks/supertest.js",
-      "^node-mocks-http$": "<rootDir>/tests/mocks/node-mocks-http.js"
-    }
+    "testEnvironment": "node",
+    "testTimeout": 30000,
+    "setupFiles": [
+      "<rootDir>/tests/jest.env.js"
+    ],
+    "transformIgnorePatterns": [
+      "/node_modules/(?!(?:.+/node_modules/)?(?:htmlparser2|entities|domhandler|domutils|domelementtype|dom-serializer|afinn-165|color|color-string|uuid)/)"
+    ]
   },
   "keywords": [],
   "author": "",
@@ -53,7 +58,10 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
+    "@babel/plugin-transform-export-namespace-from": "^7.29.17",
+    "@babel/plugin-transform-modules-commonjs": "^7.29.17",
     "jest": "^29.7.0",
+    "mongodb-memory-server": "^10.4.3",
     "node-mocks-http": "^1.18.0",
     "nodemon": "^3.1.14",
     "supertest": "^7.2.2"

@@ -47,10 +47,6 @@ function sanitizeHtmlSafe(input = '') {
             'a': ['http', 'https', 'mailto'],
             'img': ['http', 'https', 'data']
         },
-        // Strip all event handlers
-        allowedAttributes: {
-            '*': ['class'] // Only class attribute allowed globally
-        },
         // Transform disallowed tags instead of removing (optional)
         // selfClosing: ['br', 'hr', 'img', 'input', 'link', 'meta'],
         // Don't allow data: URIs except for images

@@ -89,10 +89,6 @@ const transactionService = {
         return response.data?.stats || [];
     },
 
-    transferBalance: async transferData => {
-        const response = await axiosInstance.post(`${API_URL}/transfer`, transferData);
-        return response;
-    },
 
     getBudgetTransactions: async budgetId => {
         try {
@@ -106,10 +102,6 @@ const transactionService = {
         }
     },
 
-    createBudgetTransaction: async (budgetId, transactionData) => {
-        const response = await axiosInstance.post(`${API_URL}/budget/${budgetId}`, transactionData);
-        return response;
-    },
 
     getUncategorizedTransactions: async () => {
         const response = await axiosInstance.get(`${API_URL}/uncategorized`);

@@ -13,9 +13,36 @@ const jwt = require('jsonwebtoken');
 const { decrypt } = require('../utils/encryption');
 const logger = require('../utils/logger');
 const { ErrorHandler } = require('../utils/errorHandler');
+const AuditLog = require('../models/AuditLog');
 require('dotenv').config();
 
 class AuthController {
+    /**
+     * Record an authentication event in the audit trail (never blocks or fails the request)
+     * @param {Object} user - The user the event is about
+     * @param {string} action - CREATE, LOGIN or LOGOUT
+     * @param {Object} req - Express request object
+     * @param {string} [status] - SUCCESS or FAILED
+     * @param {string} [errorMessage] - Why it failed
+     */
+    static recordAuthEvent(user, action, req, status = 'SUCCESS', errorMessage = null) {
+        if (!user?._id) {
+            return;
+        }
+        AuditLog.logAction({
+            adminId: user._id,
+            action,
+            entityType: 'USER',
+            entityId: user._id,
+            metadata: {
+                ipAddress: req.ip || req.connection?.remoteAddress || null,
+                userAgent: req.headers['user-agent'] || null
+            },
+            status,
+            errorMessage
+        }).catch(() => {});
+    }
+
     /**
      * Get the JWT access secret from environment variables
      * @returns {string} JWT access secret
@@ -280,6 +307,7 @@ class AuthController {
                 logger.debug('[REGISTRATION] Transaction committed');
             }
 
+            AuthController.recordAuthEvent(savedUser, 'CREATE', req);
             logger.info('[REGISTRATION] Registration complete', {
                 userId: savedUser._id.toString(),
                 email: savedUser.email
@@ -381,7 +409,8 @@ class AuthController {
 
             const user = await User.findOne({ email }).select('+password');
 
-            if (!user) {
+            // Accounts removed by an admin look like accounts that never existed
+            if (!user || user.deletedAt) {
                 logger.warn('Login failed - User not found', {
                     email,
                     ip,
@@ -401,6 +430,7 @@ class AuthController {
                     ip,
                     event: 'account_locked'
                 });
+                AuthController.recordAuthEvent(user, 'LOGIN', req, 'FAILED', 'Account locked');
                 return res.status(423).json({ 
                     error: 'Account locked',
                     details: 'Too many failed login attempts. Please try again later.'
@@ -416,6 +446,7 @@ class AuthController {
                     ip,
                     event: 'invalid_credentials'
                 });
+                AuthController.recordAuthEvent(user, 'LOGIN', req, 'FAILED', 'Invalid password');
                 // Increment login attempts
                 await user.incrementLoginAttempts();
                 return res.status(401).json({ 
@@ -436,6 +467,7 @@ class AuthController {
             // Save without validating the password field (it's already hashed)
             await user.save({ validateBeforeSave: false });
 
+            AuthController.recordAuthEvent(user, 'LOGIN', req);
             logger.info('Login successful', {
                 email: user.email,
                 userId: user._id,
@@ -694,6 +726,7 @@ class AuthController {
                 if (user) {
                     AuthController.revokeRefreshToken(user, refreshToken);
                     await user.save({ validateBeforeSave: false });
+                    AuthController.recordAuthEvent(user, 'LOGOUT', req);
                 }
             }
             res.json({ message: 'Logged out successfully' });

@@ -11,6 +11,7 @@ const savingsAccountValidation = [
         .trim()
         .isLength({ min: 2, max: 50 }).withMessage('Account name must be between 2 and 50 characters'),
     body('type')
+        .optional()
         .isIn(['emergency', 'goal', 'retirement', 'education', 'vacation', 'custom'])
         .withMessage('Invalid account type'),
     body('targetAmount')
@@ -39,6 +40,34 @@ const transactionValidation = [
     body('date')
         .optional()
         .isISO8601().withMessage('Invalid date format')
+];
+
+// Validation for editing a logged entry (only description and date are editable)
+const transactionEditValidation = [
+    param('id')
+        .isMongoId().withMessage('Invalid transaction ID'),
+    body('description')
+        .optional()
+        .isString()
+        .isLength({ max: 200 }).withMessage('Description cannot exceed 200 characters'),
+    body('date')
+        .optional()
+        .isISO8601().withMessage('Invalid date format')
+];
+
+// Validation for wallet to savings transfer
+const transferToSavingsValidation = [
+    body('amount')
+        .isFloat({ min: 0.01 }).withMessage('Amount must be a positive number'),
+    body('walletId')
+        .optional()
+        .isMongoId().withMessage('Invalid wallet ID'),
+    body('sourceWalletId')
+        .optional()
+        .isMongoId().withMessage('Invalid wallet ID'),
+    body('accountId')
+        .optional()
+        .isMongoId().withMessage('Invalid savings account ID')
 ];
 
 // Validation for transfer between accounts
@@ -72,10 +101,21 @@ router.post('/',
     SavingsAccountController.createSavingsAccount
 );
 
+// Activity log across all of the user's savings accounts
+router.get('/transactions', SavingsAccountController.getSavingsTransactions);
+
+// Move money from a wallet into a savings account
+router.post('/transfer',
+    sanitizationMiddleware,
+    transferToSavingsValidation,
+    validationMiddleware,
+    SavingsAccountController.transferToSavings
+);
+
 // Update a transaction in a savings account
 router.put('/transactions/:id', 
     sanitizationMiddleware,
-    transactionValidation,
+    transactionEditValidation,
     validationMiddleware,
     SavingsAccountController.updateTransaction
 );

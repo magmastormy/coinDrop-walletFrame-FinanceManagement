@@ -1,3 +1,4 @@
+const { toIdString } = require('../utils/idUtils');
 const logger = require('../utils/logger');
 
 /**
@@ -15,9 +16,123 @@ const TransactionService = require('../services/transactionService');
 const { executeRulesForTransaction } = require('../services/savingsRuleExecutor');
 const { addTransactionToQueue, getJobStatus } = require('../services/transactionQueueService');
 const { getAuthenticatedUserId } = require('../utils/authUser');
+const { parseCsv } = require('../utils/csvParser');
 const { ErrorHandler } = require('../utils/errorHandler');
 const cacheUtil = require('../utils/cacheUtil');
 const isDev = process.env.NODE_ENV !== 'production';
+
+// Fields a client may change on an existing transaction (API `category` is stored as `categoryId`)
+const TRANSACTION_UPDATABLE_FIELDS = ['amount', 'type', 'description', 'walletId', 'date'];
+const BULK_UPDATABLE_FIELDS = ['description', 'date', 'tags'];
+
+const pickTransactionUpdates = (body = {}, allowedFields = TRANSACTION_UPDATABLE_FIELDS) => {
+    const updates = {};
+    allowedFields.forEach(field => {
+        if (body[field] !== undefined) {
+            updates[field] = body[field];
+        }
+    });
+    const categoryId = body.categoryId !== undefined ? body.categoryId : body.category;
+    if (categoryId !== undefined) {
+        updates.categoryId = categoryId || null;
+    }
+    return updates;
+};
+
+// How a transaction moves its wallet's balance: income adds, expense subtracts, transfers are neutral
+const walletEffect = (tx) => {
+    if (!tx || !tx.walletId) return 0;
+    if (tx.type === 'income') return tx.amount;
+    if (tx.type === 'expense') return -tx.amount;
+    return 0;
+};
+
+const adjustWalletBalance = async (walletId, userId, delta) => {
+    const rounded = Math.round((delta || 0) * 100) / 100;
+    if (!walletId || rounded === 0) return;
+    await Wallet.updateOne({ _id: walletId, userId, isActive: { $ne: false } }, { $inc: { balance: rounded } });
+};
+
+// Mirrors Budget.updateTotalSpent so edits and deletes can undo what creating the transaction added
+const budgetEffect = (budget, tx) => {
+    if (tx.type === 'expense') return tx.amount;
+    if (tx.type === 'income' && budget.type === 'income') return tx.amount;
+    if (tx.type === 'transfer' && budget.type === 'expense') return -tx.amount;
+    return 0;
+};
+
+// direction: 1 applies the transaction to its budget, -1 takes it back out
+const applyBudgetEffect = async (userId, tx, direction) => {
+    if (!tx || !tx.categoryId || !tx.walletId) return;
+    const categoryId = toIdString(tx.categoryId);
+    const walletId = toIdString(tx.walletId);
+    if (!categoryId || !walletId) return;
+    const budget = await Budget.findOne({ userId, category: categoryId, walletId });
+    if (!budget) return;
+    const effect = budgetEffect(budget, tx) * direction;
+    if (effect === 0) return;
+    budget.spent = Math.max(0, Math.round(((budget.spent || 0) + effect) * 100) / 100);
+    await budget.save();
+};
+
+// Drop the cached views that are derived from a user's transactions
+const invalidateTransactionCaches = async (userId) => {
+    await cacheUtil.del(cacheUtil.generateKey('user_context', userId));
+    await cacheUtil.clearByPattern(`category_spending:${userId}:*`);
+    await cacheUtil.clearByPattern(`monthly_trend:${userId}:*`);
+    await cacheUtil.clearByPattern(`recurring_transactions:${userId}:*`);
+    if (isDev) logger.debug(`[transactionController] Invalidated cache for user ${userId}`);
+};
+
+// A client may only point a transaction at its own wallet and categories
+const checkReferenceOwnership = async (userId, updates) => {
+    if (updates.walletId) {
+        if (!mongoose.Types.ObjectId.isValid(updates.walletId)) {
+            throw ErrorHandler.createError('Invalid wallet ID', 400);
+        }
+        const wallet = await Wallet.findOne({ _id: updates.walletId, userId, isActive: true }).select('_id').lean();
+        if (!wallet) {
+            throw ErrorHandler.createError('Wallet not found', 404);
+        }
+    }
+    if (updates.categoryId) {
+        if (!mongoose.Types.ObjectId.isValid(updates.categoryId)) {
+            throw ErrorHandler.createError('Invalid category ID', 400);
+        }
+        const category = await Category.findOne({ _id: updates.categoryId, userId }).select('_id').lean();
+        if (!category) {
+            throw ErrorHandler.createError('Category not found', 404);
+        }
+    }
+};
+
+// Same overdraft rule the queue applies on create: an edit may not push a wallet below zero
+const checkWalletFunds = async (userId, previous, next) => {
+    const targetId = next.walletId && String(next.walletId);
+    if (!targetId) return;
+    const wallet = await Wallet.findOne({ _id: targetId, userId, isActive: true }).select('balance').lean();
+    if (!wallet) return;
+    const sameWallet = previous.walletId && String(previous.walletId) === targetId;
+    const projected = wallet.balance + (sameWallet ? -walletEffect(previous) : 0) + walletEffect(next);
+    if (projected < -0.005) {
+        throw ErrorHandler.createError('Insufficient funds in wallet for this change', 400);
+    }
+};
+
+// Validate a list of ids from the body: real ids, no duplicates, bounded size
+const MAX_BULK_IDS = 200;
+const parseBulkIds = (ids) => {
+    if (!Array.isArray(ids) || ids.length === 0) {
+        throw ErrorHandler.createError('Must provide an array of transaction IDs', 400);
+    }
+    if (ids.length > MAX_BULK_IDS) {
+        throw ErrorHandler.createError(`Cannot change more than ${MAX_BULK_IDS} transactions at once`, 400);
+    }
+    if (!ids.every(id => typeof id === 'string' && mongoose.Types.ObjectId.isValid(id))) {
+        throw ErrorHandler.createError('Invalid transaction ID in list', 400);
+    }
+    return [...new Set(ids)];
+};
 
 class TransactionController {
     /**
@@ -70,6 +185,124 @@ class TransactionController {
                 status: serverError.status,
                 message: serverError.message,
                 details: error.message
+            });
+        }
+    }
+
+    /**
+     * Import transactions from an uploaded CSV file
+     * Expected columns: amount, date (required); type, description, category, wallet (optional)
+     * @param {Object} req - Express request object
+     * @param {Object} res - Express response object
+     * @returns {Promise<void>}
+     */
+    static async importTransactionsFromCSV(req, res) {
+        try {
+            const userId = getAuthenticatedUserId(req);
+            const MAX_IMPORT_ROWS = 500;
+
+            if (!req.file) {
+                return res.status(400).json({ status: 'fail', message: 'A CSV file is required' });
+            }
+
+            const rows = parseCsv(req.file.buffer.toString('utf8'));
+            if (rows.length < 2) {
+                return res.status(400).json({ status: 'fail', message: 'CSV must have a header and at least one data row' });
+            }
+            if (rows.length - 1 > MAX_IMPORT_ROWS) {
+                return res.status(400).json({ status: 'fail', message: `CSV cannot have more than ${MAX_IMPORT_ROWS} rows` });
+            }
+
+            const headers = rows[0].map(header => header.toLowerCase());
+            const column = (names) => headers.findIndex(header => names.includes(header));
+            const amountIndex = column(['amount']);
+            const dateIndex = column(['date']);
+            if (amountIndex === -1 || dateIndex === -1) {
+                return res.status(400).json({ status: 'fail', message: 'CSV must have "amount" and "date" columns' });
+            }
+            const typeIndex = column(['type']);
+            const descriptionIndex = column(['description', 'memo', 'note']);
+            const categoryIndex = column(['category']);
+            const walletIndex = column(['wallet', 'walletname', 'wallet name']);
+
+            const wallets = await Wallet.find({ userId, isActive: true }).sort({ createdAt: 1 });
+            if (wallets.length === 0) {
+                return res.status(400).json({ status: 'fail', message: 'Create a wallet before importing transactions' });
+            }
+
+            let importedCount = 0;
+            const errors = [];
+
+            for (let i = 1; i < rows.length; i++) {
+                const row = rows[i];
+                const rowNumber = i + 1;
+
+                try {
+                    const rawAmount = parseFloat(row[amountIndex]);
+                    if (!Number.isFinite(rawAmount) || rawAmount === 0) {
+                        throw new Error('Invalid amount');
+                    }
+
+                    const date = new Date(row[dateIndex]);
+                    if (Number.isNaN(date.getTime())) {
+                        throw new Error('Invalid date');
+                    }
+
+                    // Negative amounts are expenses when the type column is missing or empty
+                    let type = typeIndex !== -1 ? (row[typeIndex] || '').toLowerCase() : '';
+                    if (!type) {
+                        type = rawAmount < 0 ? 'expense' : 'income';
+                    }
+                    if (!['income', 'expense'].includes(type)) {
+                        throw new Error('Type must be income or expense');
+                    }
+
+                    let wallet = wallets[0];
+                    if (walletIndex !== -1 && row[walletIndex]) {
+                        wallet = wallets.find(w => w.name.toLowerCase() === row[walletIndex].toLowerCase());
+                        if (!wallet) {
+                            throw new Error(`Wallet "${row[walletIndex]}" not found`);
+                        }
+                    }
+
+                    const description = descriptionIndex !== -1 ? row[descriptionIndex] : '';
+                    const categoryName = categoryIndex !== -1 && row[categoryIndex] ? row[categoryIndex] : 'Uncategorized';
+
+                    await addTransactionToQueue({
+                        userId,
+                        amount: Math.abs(rawAmount),
+                        type,
+                        category: { name: categoryName, type, isNew: true },
+                        description: description || categoryName,
+                        walletId: wallet._id,
+                        date
+                    });
+                    importedCount++;
+                } catch (rowError) {
+                    errors.push({ row: rowNumber, message: rowError.message });
+                }
+            }
+
+            await cacheUtil.del(cacheUtil.generateKey('user_context', userId));
+
+            res.status(importedCount > 0 ? 200 : 400).json({
+                importedCount,
+                skippedCount: errors.length,
+                errors: errors.slice(0, 20)
+            });
+        } catch (error) {
+            if (error.statusCode === 413) {
+                return res.status(413).json({ status: 'fail', message: 'CSV file is too large' });
+            }
+            logger.error('CSV import failed:', {
+                error: error.message,
+                stack: error.stack,
+                userId: getAuthenticatedUserId(req)
+            });
+            const serverError = ErrorHandler.createError('Could not import transactions', 500);
+            return res.status(serverError.statusCode).json({
+                status: serverError.status,
+                message: serverError.message
             });
         }
     }
@@ -272,7 +505,7 @@ class TransactionController {
                 walletId: wallet._id,
                 amount: parsedAmount,
                 type,
-                category: finalCategory._id,
+                categoryId: finalCategory._id,
                 description,
                 date: txDate
             });
@@ -468,32 +701,41 @@ class TransactionController {
             }
 
             // Ensure transaction belongs to the user
-            const transaction = await Transaction.findOneAndUpdate(
-                { 
-                    _id: id, 
-                    userId,
-                },
-                req.body,
-                { new: true, runValidators: true }
-            );
+            const previous = await Transaction.findOne({ _id: id, userId }).lean();
 
-            if (!transaction) {
+            if (!previous) {
                 return res.status(404).json({ 
                     error: 'Transaction not found or unauthorized' 
                 });
             }
 
-            // Invalidate user context cache
-            const cacheKey = cacheUtil.generateKey('user_context', userId);
-            await cacheUtil.del(cacheKey);
-            if (isDev) logger.debug(`[transactionController] Invalidated cache for user ${userId}`);
+            const updates = pickTransactionUpdates(req.body);
+            await checkReferenceOwnership(userId, updates);
+            await checkWalletFunds(userId, previous, { ...previous, ...updates, amount: updates.amount !== undefined ? parseFloat(updates.amount) : previous.amount });
+
+            const transaction = await Transaction.findOneAndUpdate(
+                {
+                    _id: id,
+                    userId,
+                },
+                { $set: updates },
+                { new: true, runValidators: true }
+            );
+
+            // Keep the wallet balance in step with the edit (reverse the old effect, apply the new one)
+            await adjustWalletBalance(previous.walletId, userId, -walletEffect(previous));
+            await adjustWalletBalance(transaction.walletId, userId, walletEffect(transaction));
+            await applyBudgetEffect(userId, previous, -1);
+            await applyBudgetEffect(userId, transaction, 1);
+
+            await invalidateTransactionCaches(userId);
 
             res.json({
                 message: 'Transaction updated successfully',
                 transaction
             });
         } catch (error) {
-            res.status(400).json({
+            res.status(error.statusCode || 400).json({
                 error: 'Transaction update failed',
                 details: error.message
             });
@@ -529,10 +771,11 @@ class TransactionController {
                 });
             }
 
-            // Invalidate user context cache
-            const cacheKey = cacheUtil.generateKey('user_context', userId);
-            await cacheUtil.del(cacheKey);
-            if (isDev) logger.debug(`[transactionController] Invalidated cache for user ${userId}`);
+            // Refund/reverse the wallet and budget effect of the deleted transaction
+            await adjustWalletBalance(transaction.walletId, userId, -walletEffect(transaction));
+            await applyBudgetEffect(userId, transaction, -1);
+
+            await invalidateTransactionCaches(userId);
 
             res.json({
                 message: 'Transaction deleted successfully',
@@ -557,7 +800,7 @@ class TransactionController {
             const userId = getAuthenticatedUserId(req);
 
             const stats = await Transaction.aggregate([
-                { $match: { userId: mongoose.Types.ObjectId(userId) } },
+                { $match: { userId: new mongoose.Types.ObjectId(userId) } },
                 {
                     $group: {
                         _id: '$type',
@@ -628,13 +871,16 @@ class TransactionController {
             }
 
             // Find transactions related to this budget
-            const transactions = await Transaction.find({
+            const budgetTransactions = await Transaction.find({
                 userId: userId,
                 budgetId: budgetId
             })
-            .populate('category')
+            .populate('categoryId')
             .populate('walletId')
-            .sort({ date: -1 });
+            .sort({ date: -1 })
+            .lean();
+            // The schema stores the reference as categoryId; the frontend reads it as category
+            const transactions = budgetTransactions.map(tx => ({ ...tx, category: tx.categoryId }));
 
             res.json({
                 success: true,
@@ -676,7 +922,7 @@ class TransactionController {
             // Find transactions without category
             const transactions = await Transaction.find({
                 userId: userId,
-                category: { $in: [null, undefined, ''] }
+                categoryId: null // matches both null and missing
             })
             .populate('walletId')
             .sort({ date: -1 });
@@ -714,13 +960,16 @@ class TransactionController {
     static async bulkUpdateTransactions(req, res) {
         try {
             const userId = getAuthenticatedUserId(req);
-            const { transactionIds, updateData } = req.body;
+            const { updateData } = req.body;
 
             // Validate input
-            if (!Array.isArray(transactionIds) || transactionIds.length === 0) {
-                return res.status(400).json({ 
+            let transactionIds;
+            try {
+                transactionIds = parseBulkIds(req.body.transactionIds);
+            } catch (idError) {
+                return res.status(400).json({
                     error: 'Invalid transaction IDs',
-                    details: 'Must provide an array of transaction IDs' 
+                    details: idError.message
                 });
             }
 
@@ -744,16 +993,37 @@ class TransactionController {
                 });
             }
 
-            // Perform the bulk update
+            // Only non-financial fields may be bulk edited (balances are tied to amount/type/wallet)
+            const safeUpdates = pickTransactionUpdates(updateData, BULK_UPDATABLE_FIELDS);
+            if (Object.keys(safeUpdates).length === 0) {
+                return res.status(400).json({ 
+                    error: 'Invalid update data',
+                    details: 'No updatable fields provided' 
+                });
+            }
+
+            await checkReferenceOwnership(userId, safeUpdates);
+
+            // A category change moves spend between budgets, so take the old effect out first
+            const recategorizing = safeUpdates.categoryId !== undefined;
+            const before = recategorizing
+                ? await Transaction.find({ _id: { $in: transactionIds }, userId }).lean()
+                : [];
+
+            // Perform the bulk update (scoped to the user's own transactions)
             const result = await Transaction.updateMany(
-                { _id: { $in: transactionIds } },
-                updateData
+                { _id: { $in: transactionIds }, userId },
+                { $set: safeUpdates }
             );
 
-            // Invalidate user context cache
-            const cacheKey = cacheUtil.generateKey('user_context', userId);
-            await cacheUtil.del(cacheKey);
-            if (isDev) logger.debug(`[transactionController] Invalidated cache for user ${userId}`);
+            if (recategorizing) {
+                for (const tx of before) {
+                    await applyBudgetEffect(userId, tx, -1);
+                    await applyBudgetEffect(userId, { ...tx, categoryId: safeUpdates.categoryId }, 1);
+                }
+            }
+
+            await invalidateTransactionCaches(userId);
 
             res.json({
                 message: 'Bulk update successful',
@@ -766,7 +1036,7 @@ class TransactionController {
                 stack: error.stack,
                 userId: getAuthenticatedUserId(req)
             });
-            res.status(500).json({ 
+            res.status(error.statusCode || 500).json({
                 error: 'Bulk update failed',
                 details: error.message
             });
@@ -782,13 +1052,14 @@ class TransactionController {
     static async bulkDeleteTransactions(req, res) {
         try {
             const userId = getAuthenticatedUserId(req);
-            const { transactionIds } = req.body;
-
             // Validate input
-            if (!Array.isArray(transactionIds) || transactionIds.length === 0) {
-                return res.status(400).json({ 
+            let transactionIds;
+            try {
+                transactionIds = parseBulkIds(req.body.transactionIds);
+            } catch (idError) {
+                return res.status(400).json({
                     error: 'Invalid transaction IDs',
-                    details: 'Must provide an array of transaction IDs' 
+                    details: idError.message
                 });
             }
 
@@ -805,15 +1076,26 @@ class TransactionController {
                 });
             }
 
-            // Perform the bulk delete
+            // Perform the bulk delete (scoped to the user) and reverse the wallet effects
+            const toDelete = await Transaction.find({ _id: { $in: transactionIds }, userId }).lean();
             const result = await Transaction.deleteMany(
-                { _id: { $in: transactionIds } }
+                { _id: { $in: transactionIds }, userId }
             );
 
-            // Invalidate user context cache
-            const cacheKey = cacheUtil.generateKey('user_context', userId);
-            await cacheUtil.del(cacheKey);
-            if (isDev) logger.debug(`[transactionController] Invalidated cache for user ${userId}`);
+            const walletDeltas = new Map();
+            toDelete.forEach(tx => {
+                if (!tx.walletId) return;
+                const key = String(tx.walletId);
+                walletDeltas.set(key, (walletDeltas.get(key) || 0) - walletEffect(tx));
+            });
+            for (const [walletId, delta] of walletDeltas) {
+                await adjustWalletBalance(walletId, userId, delta);
+            }
+            for (const tx of toDelete) {
+                await applyBudgetEffect(userId, tx, -1);
+            }
+
+            await invalidateTransactionCaches(userId);
 
             res.json({
                 message: 'Bulk delete successful',

@@ -3,17 +3,49 @@ const Wallet = require('../models/Wallet');
 const mongoose = require('mongoose');
 const { getAuthenticatedUserId } = require('../utils/authUser');
 
+// Subtracting months with setMonth overflows (Mar 31 minus one month is Mar 3), so the day is clamped
+const monthsAgo = (months) => {
+    const date = new Date();
+    const day = date.getDate();
+    date.setDate(1);
+    date.setMonth(date.getMonth() - months);
+    const daysInMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+    date.setDate(Math.min(day, daysInMonth));
+    return date;
+};
+
+const getRangeStart = (timeRange) => {
+    switch (timeRange) {
+        case 'week': {
+            const date = new Date();
+            date.setDate(date.getDate() - 7);
+            return date;
+        }
+        case 'quarter':
+            return monthsAgo(3);
+        case 'year':
+            return monthsAgo(12);
+        default:
+            return monthsAgo(1);
+    }
+};
+
 class AnalyticsController {
     // Get financial overview
     static async getFinancialOverview(req, res) {
         try {
             const userId = getAuthenticatedUserId(req);
 
+            // Whole calendar months, starting at midnight
+            const now = new Date();
+            const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+            const startOfLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+
             // Optimized: Single query with aggregation
             const [walletData, expenseData] = await Promise.all([
                 Wallet.aggregate([
                     {
-                        $match: { userId: mongoose.Types.ObjectId(userId) }
+                        $match: { userId: new mongoose.Types.ObjectId(userId), isActive: true }
                     },
                     {
                         $group: {
@@ -25,7 +57,7 @@ class AnalyticsController {
                 Transaction.aggregate([
                     {
                         $match: {
-                            userId: mongoose.Types.ObjectId(userId),
+                            userId: new mongoose.Types.ObjectId(userId),
                             type: 'expense'
                         }
                     },
@@ -34,7 +66,7 @@ class AnalyticsController {
                             currentMonth: [
                                 {
                                     $match: {
-                                        date: { $gte: new Date(new Date().setDate(1)) }
+                                        date: { $gte: startOfMonth }
                                     }
                                 },
                                 {
@@ -48,8 +80,8 @@ class AnalyticsController {
                                 {
                                     $match: {
                                         date: {
-                                            $gte: new Date(new Date().setMonth(new Date().getMonth() - 1)),
-                                            $lt: new Date(new Date().setDate(1))
+                                            $gte: startOfLastMonth,
+                                            $lt: startOfMonth
                                         }
                                     }
                                 },
@@ -75,9 +107,9 @@ class AnalyticsController {
             const [incomeData] = await Transaction.aggregate([
                 {
                     $match: {
-                        userId: mongoose.Types.ObjectId(userId),
+                        userId: new mongoose.Types.ObjectId(userId),
                         type: 'income',
-                        date: { $gte: new Date(new Date().setDate(1)) }
+                        date: { $gte: startOfMonth }
                     }
                 },
                 {
@@ -111,28 +143,12 @@ class AnalyticsController {
             const userId = getAuthenticatedUserId(req);
             const { timeRange = 'month' } = req.query;
 
-            let startDate = new Date();
-            switch (timeRange) {
-                case 'week':
-                    startDate.setDate(startDate.getDate() - 7);
-                    break;
-                case 'month':
-                    startDate.setMonth(startDate.getMonth() - 1);
-                    break;
-                case 'quarter':
-                    startDate.setMonth(startDate.getMonth() - 3);
-                    break;
-                case 'year':
-                    startDate.setFullYear(startDate.getFullYear() - 1);
-                    break;
-                default:
-                    startDate.setMonth(startDate.getMonth() - 1);
-            }
+            const startDate = getRangeStart(timeRange);
 
             const trends = await Transaction.aggregate([
                 {
                     $match: {
-                        userId: mongoose.Types.ObjectId(userId),
+                        userId: new mongoose.Types.ObjectId(userId),
                         type: 'expense',
                         date: { $gte: startDate }
                     }
@@ -141,7 +157,7 @@ class AnalyticsController {
                     $group: {
                         _id: {
                             $dateToString: { 
-                                format: timeRange === 'week' ? '%Y-%m-%d' : '%Y-%m',
+                                format: ['quarter', 'year'].includes(timeRange) ? '%Y-%m' : '%Y-%m-%d',
                                 date: '$date'
                             }
                         },
@@ -168,44 +184,39 @@ class AnalyticsController {
             const userId = getAuthenticatedUserId(req);
             const { timeRange = 'month' } = req.query;
 
-            let startDate = new Date();
-            switch (timeRange) {
-                case 'week':
-                    startDate.setDate(startDate.getDate() - 7);
-                    break;
-                case 'month':
-                    startDate.setMonth(startDate.getMonth() - 1);
-                    break;
-                case 'quarter':
-                    startDate.setMonth(startDate.getMonth() - 3);
-                    break;
-                case 'year':
-                    startDate.setFullYear(startDate.getFullYear() - 1);
-                    break;
-                default:
-                    startDate.setMonth(startDate.getMonth() - 1);
-            }
+            const startDate = getRangeStart(timeRange);
 
             const breakdown = await Transaction.aggregate([
                 {
                     $match: {
-                        userId: mongoose.Types.ObjectId(userId),
+                        userId: new mongoose.Types.ObjectId(userId),
                         type: 'expense',
                         date: { $gte: startDate }
                     }
                 },
                 {
                     $group: {
-                        _id: '$category',
+                        _id: '$categoryId',
                         value: { $sum: '$amount' }
                     }
                 },
                 {
+                    $lookup: {
+                        from: 'categories',
+                        localField: '_id',
+                        foreignField: '_id',
+                        as: 'categoryInfo'
+                    }
+                },
+                {
                     $project: {
-                        name: '$_id',
+                        name: { $ifNull: [{ $arrayElemAt: ['$categoryInfo.name', 0] }, 'Uncategorized'] },
                         value: 1,
                         _id: 0
                     }
+                },
+                {
+                    $sort: { value: -1 }
                 }
             ]);
 
@@ -224,15 +235,13 @@ class AnalyticsController {
             const userId = getAuthenticatedUserId(req);
             const months = 6; // Last 6 months
 
-            let startDate = new Date();
-            startDate.setMonth(startDate.getMonth() - months);
-            startDate.setDate(1);
-            startDate.setHours(0, 0, 0, 0);
+            const now = new Date();
+            const startDate = new Date(now.getFullYear(), now.getMonth() - months, 1);
 
             const progress = await Transaction.aggregate([
                 {
                     $match: {
-                        userId: mongoose.Types.ObjectId(userId),
+                        userId: new mongoose.Types.ObjectId(userId),
                         date: { $gte: startDate }
                     }
                 },
@@ -255,6 +264,12 @@ class AnalyticsController {
                     }
                 },
                 {
+                    $sort: {
+                        '_id.year': 1,
+                        '_id.month': 1
+                    }
+                },
+                {
                     $project: {
                         _id: 0,
                         month: {
@@ -271,12 +286,6 @@ class AnalyticsController {
                         },
                         target: { $multiply: ['$income', 0.2] }, // 20% of income as target
                         actual: { $subtract: ['$income', '$expenses'] }
-                    }
-                },
-                {
-                    $sort: {
-                        '_id.year': 1,
-                        '_id.month': 1
                     }
                 }
             ]);

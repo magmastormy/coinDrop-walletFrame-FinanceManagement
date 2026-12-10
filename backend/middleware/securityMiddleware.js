@@ -1010,7 +1010,7 @@ const cleanupOldPatterns = () => {
 setInterval(() => {
     cleanupExpiredCsrfTokens();
     cleanupOldPatterns();
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref();
 
 // ============================================
 // Exports

@@ -39,6 +39,11 @@ class ErrorReportingService {
         }
         return sessionId;
     }
+
+    /**
+     * Report error to centralized logging service
+     */
+    reportError(errorData) {
         const errorReport = {
             ...errorData,
             timestamp: new Date().toISOString(),
@@ -97,18 +102,6 @@ class ErrorReportingService {
     }
 
     /**
-     * Get or create session ID for error tracking
-     */
-    getSessionId() {
-        let sessionId = sessionStorage.getItem('errorSessionId');
-        if (!sessionId) {
-            sessionId = 'session_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-            sessionStorage.setItem('errorSessionId', sessionId);
-        }
-        return sessionId;
-    }
-
-    /**
      * Schedule batch sending of error reports
      */
     scheduleBatchSend() {
@@ -129,7 +122,6 @@ class ErrorReportingService {
         if (this.errorQueue.length === 0) return;
         
         const errors = this.errorQueue.splice(0, 10); // Send max 10 at a time
-        this.errorQueue = [];
         
         // In production, send to error reporting service
         if (process.env.NODE_ENV === 'production') {
@@ -140,6 +132,11 @@ class ErrorReportingService {
             //     headers: { 'Content-Type': 'application/json' },
             //     body: JSON.stringify({ errors, sessionId: this.getSessionId() })
             // });
+        }
+
+        // Keep draining if more than one batch was queued
+        if (this.errorQueue.length > 0) {
+            this.scheduleBatchSend();
         }
     }
 

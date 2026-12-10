@@ -31,6 +31,17 @@ const generateReportValidation = [
     body('endDate').optional().isISO8601()
 ];
 
+// The report button sends reportType and any letter case for the format, the API contract is type + PDF/EXCEL
+const normaliseReportBody = (req, res, next) => {
+  if (req.body && req.body.type === undefined && req.body.reportType !== undefined) {
+    req.body.type = req.body.reportType;
+  }
+  if (req.body && typeof req.body.format === 'string') {
+    req.body.format = req.body.format.toUpperCase();
+  }
+  next();
+};
+
 const queryValidation = [
     query('page').optional().isInt({ min: 1 }),
     query('limit').optional().isInt({ min: 1, max: 100 }),
@@ -72,7 +83,7 @@ router.get('/types', sanitizationMiddleware, async (req, res) => {
 /**
  * Generate a new report
  */
-router.post('/generate', authMiddleware, sanitizationMiddleware, fieldFilters.reportCreate, generateReportValidation, validationMiddleware, async (req, res) => {
+router.post('/generate', authMiddleware, sanitizationMiddleware, normaliseReportBody, fieldFilters.reportCreate, generateReportValidation, validationMiddleware, async (req, res) => {
   try {
     await ReportController.generateReport(req, res);
   } catch (error) {
@@ -124,7 +135,7 @@ router.get('/:reportId/download', authMiddleware, sanitizationMiddleware, async 
       ? 'application/pdf' 
       : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
     
-    const extension = report.format.toLowerCase();
+    const extension = report.format === 'EXCEL' ? 'xlsx' : 'pdf';
     
     res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Length', content.length);

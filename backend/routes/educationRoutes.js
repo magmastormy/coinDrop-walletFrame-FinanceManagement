@@ -1,3 +1,5 @@
+const crypto = require('crypto');
+const { safeUploadExtension } = require('../utils/uploadUtils');
 const express = require('express');
 const router = express.Router();
 const { body } = require('express-validator');
@@ -12,7 +14,7 @@ const storage = multer.diskStorage({
         cb(null, 'uploads/');
     },
     filename: function (req, file, cb) {
-        cb(null, `${Date.now()}-${file.originalname}`);
+        cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${safeUploadExtension(file.originalname)}`);
     }
 });
 
@@ -26,7 +28,9 @@ const upload = multer({
         if (file.mimetype.startsWith('image/')) {
             cb(null, true);
         } else {
-            cb(new Error('Not an image! Please upload an image.'), false);
+            const error = new Error('Not an image! Please upload an image.');
+            error.status = 400;
+            cb(error, false);
         }
     }
 });
@@ -45,11 +49,11 @@ const educationValidation = [
 router.use(authMiddleware);
 router.use(sanitizationMiddleware);
 
-router.post('/', fieldFilters.savingsGoalCreate, educationValidation, validationMiddleware, EducationController.createEducation);
-router.get('/', fieldFilters.savingsGoalQuery, EducationController.getEducations);
-router.get('/user', fieldFilters.savingsGoalQuery, EducationController.getUserEducations);
+router.post('/', fieldFilters.educationCreate, educationValidation, validationMiddleware, EducationController.createEducation);
+router.get('/', fieldFilters.educationQuery, EducationController.getEducations);
+router.get('/user', fieldFilters.educationQuery, EducationController.getUserEducations);
 router.get('/:id', EducationController.getEducationById);
-router.put('/:id', fieldFilters.savingsGoalUpdate, educationValidation, validationMiddleware, EducationController.updateEducation);
+router.put('/:id', fieldFilters.educationUpdate, educationValidation, validationMiddleware, EducationController.updateEducation);
 router.delete('/:id', EducationController.deleteEducation);
 router.post('/:id/like', EducationController.likeEducation);
 router.post('/:id/comments', body('text').isLength({ min: 1, max: 500 }).withMessage('Comment must be between 1 and 500 characters'), validationMiddleware, EducationController.addComment);

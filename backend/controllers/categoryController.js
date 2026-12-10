@@ -1,3 +1,4 @@
+const { toIdString, toIdStrings } = require('../utils/idUtils');
 const logger = require('../utils/logger');
 
 const Category = require('../models/Category');
@@ -12,6 +13,16 @@ const escapeRegex = (str) => str.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
  * Category Controller
  * Handles category-related operations including creation, retrieval, updating, and deletion
  */
+const MAX_BATCH_SIZE = 200;
+
+// Each request gets its own model, loaded with only that user's categories and learned patterns
+const loadUserCategoryModel = async (userId) => {
+    const { CategoryAIModel } = require('../ai/categoryAIModel');
+    const model = new CategoryAIModel({ userId, persist: false });
+    await model.loadCategories(await Category.find({ userId }));
+    return model;
+};
+
 class CategoryController {
     /**
      * Create a new category
@@ -260,14 +271,14 @@ class CategoryController {
             const stats = await Transaction.aggregate([
                 {
                     $match: {
-                        category: { $in: categoryIds },
+                        categoryId: { $in: categoryIds },
                         userId
                     }
                 },
                 {
                     $group: {
                         _id: {
-                            category: '$category',
+                            category: '$categoryId',
                             month: { $month: '$date' },
                             year: { $year: '$date' }
                         },
@@ -355,7 +366,7 @@ class CategoryController {
                     $lookup: {
                         from: 'transactions',
                         localField: '_id',
-                        foreignField: 'category',
+                        foreignField: 'categoryId',
                         as: 'transactions'
                     }
                 },
@@ -408,14 +419,13 @@ class CategoryController {
         try {
             const userId = getAuthenticatedUserId(req);
             const { description, amount, merchant } = req.body;
-            
-            // Get user categories
-            const categories = await Category.find({ userId });
-            
-            // Load categories into AI model
-            const categoryAIModel = require('../ai/categoryAIModel');
-            await categoryAIModel.loadCategories(categories);
-            
+            if (typeof description !== 'string' || !description.trim()) {
+                return res.status(400).json({ error: 'description is required' });
+            }
+
+            // A model of their own, the shared one would mix categories of different users
+            const categoryAIModel = await loadUserCategoryModel(userId);
+
             // Use enhanced AI model for prediction
             const prediction = await categoryAIModel.predictCategory(description, amount, merchant);
             
@@ -448,14 +458,12 @@ class CategoryController {
         try {
             const userId = getAuthenticatedUserId(req);
             const { transactions } = req.body;
-            
-            // Get user categories
-            const categories = await Category.find({ userId });
-            
-            // Load categories into AI model
-            const categoryAIModel = require('../ai/categoryAIModel');
-            await categoryAIModel.loadCategories(categories);
-            
+            if (!Array.isArray(transactions) || transactions.length > MAX_BATCH_SIZE) {
+                return res.status(400).json({ error: `transactions must be an array of up to ${MAX_BATCH_SIZE} items` });
+            }
+
+            const categoryAIModel = await loadUserCategoryModel(userId);
+
             // Use batch prediction
             const results = await categoryAIModel.batchPredictCategories(transactions);
             
@@ -479,14 +487,22 @@ class CategoryController {
         try {
             const userId = getAuthenticatedUserId(req);
             const { corrections } = req.body;
-            
-            // Get user categories
-            const categories = await Category.find({ userId });
-            
-            // Load categories into AI model
-            const categoryAIModel = require('../ai/categoryAIModel');
-            await categoryAIModel.loadCategories(categories);
-            
+            if (!Array.isArray(corrections) || corrections.length > MAX_BATCH_SIZE) {
+                return res.status(400).json({ error: `corrections must be an array of up to ${MAX_BATCH_SIZE} items` });
+            }
+
+            const categoryAIModel = await loadUserCategoryModel(userId);
+
+            // A correction can only point at one of the user's own categories
+            const ownCategoryIds = new Set(categoryAIModel.categories.map(category => String(category._id)));
+            const valid = corrections.every(correction =>
+                correction && typeof correction.description === 'string' && correction.description.trim() &&
+                ownCategoryIds.has(String(correction.categoryId))
+            );
+            if (!valid) {
+                return res.status(400).json({ error: 'Each correction needs a description and one of your category ids' });
+            }
+
             // Use batch learning
             await categoryAIModel.batchLearnCorrections(corrections);
             
@@ -510,23 +526,40 @@ class CategoryController {
         try {
             const userId = getAuthenticatedUserId(req);
             const { transactions } = req.body;
-            
+            if (!Array.isArray(transactions) || transactions.length > MAX_BATCH_SIZE) {
+                return res.status(400).json({ error: `transactions must be an array of up to ${MAX_BATCH_SIZE} items` });
+            }
+
+            const categoryAIModel = await loadUserCategoryModel(userId);
+            const ownCategoryIds = new Set(categoryAIModel.categories.map(category => String(category._id)));
+
             // Update pattern confidence based on new transactions
             for (const transaction of transactions) {
+                if (
+                    !transaction || typeof transaction.description !== 'string' || !transaction.description.trim() ||
+                    !ownCategoryIds.has(String(transaction.category))
+                ) {
+                    continue;
+                }
+
+                const trainedCategoryId = toIdString(transaction.category);
+                const trainedDescription = String(transaction.description);
                 await Category.updateOne(
-                    { 
-                        _id: transaction.category,
-                        userId
+                    {
+                        _id: trainedCategoryId,
+                        userId,
+                        'patterns.pattern': { $ne: trainedDescription }
                     },
                     {
-                        $addToSet: {
+                        $push: {
                             patterns: {
-                                pattern: transaction.description,
+                                pattern: trainedDescription,
                                 confidence: 1
                             }
                         }
                     }
                 );
+                await categoryAIModel.learnCorrection(trainedDescription, trainedCategoryId);
             }
             
             res.json({ message: 'Category model trained successfully' });
@@ -664,7 +697,7 @@ class CategoryController {
             }
 
             // Check if category is used in any transactions
-            const transactions = await Transaction.find({ category: id, userId });
+            const transactions = await Transaction.find({ categoryId: id, userId });
             if (transactions.length > 0) {
                 return res.status(400).json({
                     error: 'Cannot delete category',
@@ -713,11 +746,22 @@ class CategoryController {
                 });
             }
 
+            const cleanPatterns = patterns
+                .filter(item => item && typeof item.pattern === 'string' && item.pattern.trim())
+                .slice(0, 200)
+                .map(item => ({
+                    pattern: item.pattern.trim().slice(0, 200),
+                    confidence: Number.isFinite(item.confidence) ? Math.min(Math.max(item.confidence, 0), 1) : 1
+                }));
+
             // Update patterns for the category
-            await Category.updateOne(
+            const result = await Category.updateOne(
                 { _id: categoryId, userId },
-                { $set: { patterns } }
+                { $set: { patterns: cleanPatterns } }
             );
+            if (result.matchedCount === 0) {
+                return res.status(404).json({ error: 'Category not found' });
+            }
 
             res.json({ message: 'Category patterns updated successfully' });
         } catch (error) {
@@ -736,15 +780,29 @@ class CategoryController {
      */
     static async batchCategorizeTransactions(req, res) {
         try {
-            const { transactionIds, categoryId } = req.body;
+            const { transactionIds: rawTransactionIds, categoryId: rawCategoryId } = req.body;
             const userId = getAuthenticatedUserId(req);
+            const transactionIds = toIdStrings(rawTransactionIds);
+            const categoryId = toIdString(rawCategoryId);
 
             // Validate inputs
-            if (!Array.isArray(transactionIds) || !categoryId) {
+            if (!Array.isArray(rawTransactionIds) || !rawCategoryId) {
                 return res.status(400).json({ 
                     error: 'Invalid input',
                     details: 'transactionIds must be an array, and categoryId is required' 
                 });
+            }
+
+            if (rawTransactionIds.length > 1000 || !transactionIds) {
+                return res.status(400).json({ error: 'transactionIds must be up to 1000 valid ids' });
+            }
+
+            // The target must be one of the user's own categories
+            const ownsCategory = categoryId
+                ? await Category.exists({ _id: categoryId, userId })
+                : null;
+            if (!ownsCategory) {
+                return res.status(404).json({ error: 'Category not found' });
             }
 
             // Update transactions in bulk
@@ -753,7 +811,7 @@ class CategoryController {
                     _id: { $in: transactionIds }, 
                     userId 
                 },
-                { category: categoryId }
+                { categoryId }
             );
 
             res.json({ 

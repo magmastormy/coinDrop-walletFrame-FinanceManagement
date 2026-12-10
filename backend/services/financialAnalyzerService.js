@@ -143,14 +143,14 @@ const findRecurringExpenses = (transactions) => {
 
 const calculateNetWorth = async (userId) => {
     // Fetch all wallets for the user
-    const wallets = await Wallet.find({ userId });
+    const wallets = await Wallet.find({ userId, isActive: true });
     
     // Calculate total assets
     const total = wallets.reduce((sum, wallet) => sum + wallet.balance, 0);
     
-    // Calculate liquid assets (assume checking/savings accounts are liquid)
+    // Calculate liquid assets (cash, bank and savings wallets are liquid)
     const liquid = wallets
-        .filter(w => ['checking', 'savings'].includes(w.type))
+        .filter(w => ['cash', 'bank', 'savings'].includes(w.type))
         .reduce((sum, wallet) => sum + wallet.balance, 0);
     
     return { total, liquid };

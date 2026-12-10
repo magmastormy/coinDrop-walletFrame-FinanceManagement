@@ -14,10 +14,6 @@ export const savingsGoalService = {
         return Array.isArray(response.data) ? response.data : [];
     },
 
-    getSavingsGoal: async goalId => {
-        const response = await axiosInstance.get(`${API_URL}/${goalId}`);
-        return response.data;
-    },
 
     updateSavingsGoal: async (goalId, updateData) => {
         const response = await axiosInstance.put(`${API_URL}/${goalId}`, updateData);

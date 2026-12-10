@@ -1,6 +1,9 @@
+const crypto = require('crypto');
+const { safeUploadExtension } = require('../utils/uploadUtils');
 const express = require('express');
 const { body } = require('express-validator');
 const { authMiddleware } = require('../middleware/authMiddleware');
+const { validationMiddleware } = require('../middleware/validationMiddleware');
 const ProfileController = require('../controllers/profileController');
 const multer = require('multer');
 const router = express.Router();
@@ -8,7 +11,7 @@ const router = express.Router();
 const storage = multer.diskStorage({
     destination: 'uploads/',
     filename: (req, file, cb) => {
-        cb(null, `${Date.now()}-${file.originalname}`);
+        cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${safeUploadExtension(file.originalname)}`);
     }
 });
 
@@ -19,7 +22,9 @@ const upload = multer({
         if (file.mimetype.startsWith('image/')) {
             cb(null, true);
         } else {
-            cb(new Error('[ProfileRoute] Not an image! Please upload an image.'), false);
+            const error = new Error('[ProfileRoute] Not an image! Please upload an image.');
+            error.status = 400;
+            cb(error, false);
         }
     }
 });
@@ -30,11 +35,11 @@ const profileValidation = [
         .withMessage('Bio must not exceed 150 characters'),
     body('interests').optional().isArray()
         .withMessage('Interests must be an array'),
-    body('phone').optional()
+    body('phone').optional({ values: 'falsy' })
         .matches(/^\+?[\d\s-]+$/).withMessage('Invalid phone number format'),
-    body('profilePicture').optional().isURL()
+    body('profilePicture').optional({ values: 'falsy' }).isURL()
         .withMessage('Profile picture must be a valid URL'),
-    body('coverPhoto').optional().isURL()
+    body('coverPhoto').optional({ values: 'falsy' }).isURL()
         .withMessage('Cover photo must be a valid URL'),
     body('preferences').optional().isObject()
         .withMessage('Preferences must be an object')
@@ -45,8 +50,8 @@ router.use(authMiddleware);
 
 // Profile routes
 router.get('/me', ProfileController.getProfile);
-router.post('/me', ProfileController.createProfile);
-router.put('/me', ProfileController.updateProfile);
+router.post('/me', profileValidation, validationMiddleware, ProfileController.createProfile);
+router.put('/me', profileValidation, validationMiddleware, ProfileController.updateProfile);
 router.delete('/me', ProfileController.deleteProfile);
 router.post('/me/upload-image', upload.single('image'), ProfileController.uploadProfileImage);
 router.delete('/me/delete-image', ProfileController.deleteProfileImage);

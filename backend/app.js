@@ -15,6 +15,8 @@ const rateLimit = require('express-rate-limit');
 
 const { sanitizationMiddleware } = require('./middleware/validationMiddleware');
 const auditMiddleware = require('./middleware/auditMiddleware');
+const maintenanceMiddleware = require('./middleware/maintenanceMiddleware');
+const opsMonitor = require('./utils/opsMonitor');
 
 const receiptRoutes = require('./routes/receiptRoutes');
 const authRoutes = require('./routes/authRoutes');
@@ -101,6 +103,12 @@ function createApp() {
     const app = express();
     const allowedOrigins = parseAllowedOrigins();
 
+    // Behind Render / nginx the real client IP and protocol arrive via X-Forwarded-* headers.
+    // Without this, req.protocol is always 'http' (infinite HTTPS redirect) and every
+    // rate limiter keys on the proxy's IP instead of the client's.
+    const trustProxyHops = Number(process.env.TRUST_PROXY ?? 1);
+    app.set('trust proxy', Number.isNaN(trustProxyHops) ? 1 : trustProxyHops);
+
     app.use((req, res, next) => {
         const requestId = req.headers['x-request-id'] || crypto.randomUUID();
         req.requestId = requestId;
@@ -124,7 +132,7 @@ function createApp() {
     }));
 
     app.use((req, res, next) => {
-        if (process.env.NODE_ENV === 'production' && req.protocol === 'http') {
+        if (process.env.NODE_ENV === 'production' && req.protocol === 'http' && req.path !== '/api/health') {
             return res.redirect(`https://${req.get('host')}${req.url}`);
         }
         next();
@@ -210,7 +218,8 @@ function createApp() {
             error: 'Too many financial operations',
             message: 'Too many financial operations, please slow down'
         },
-        skip: () => process.env.NODE_ENV === 'test'
+        // Only throttle mutating requests; reads (list/stats/filters) are legitimately frequent
+        skip: (req) => process.env.NODE_ENV === 'test' || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)
     });
 
     app.use(apiLimiter);
@@ -226,6 +235,9 @@ function createApp() {
     app.use(express.urlencoded({ limit: '2mb', extended: true }));
     app.use(sanitizationMiddleware);
     app.use(auditMiddleware);
+    opsMonitor.startMonitor();
+    app.use(opsMonitor.requestTracker);
+    app.use(maintenanceMiddleware);
 
     try {
         const resourceManagementService = require('./services/resourceManagementService');

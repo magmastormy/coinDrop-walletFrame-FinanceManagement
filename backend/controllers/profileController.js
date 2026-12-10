@@ -185,6 +185,10 @@ class ProfileController {
 
             if (isDev) logger.debug(`[ProfileController: uploadProfileImage] Route utilized: /upload-image?type=${imageType}`);
 
+            if (!req.file) {
+                return res.status(400).json({ success: false, message: 'No image provided' });
+            }
+
             let profile = await UserProfile.findOne({ user: userId });
 
             if (!profile) {
@@ -197,24 +201,26 @@ class ProfileController {
                 });
             }
 
+            const imageField = imageType === 'cover' ? 'coverPhoto' : 'profilePicture';
+            const previousUrl = profile[imageField];
+
             if (isDev) logger.debug('[ProfileController: uploadImage] Uploading image to Image Service');
-            const result = await ImageService.uploadImage(req.file.path, {
-                folder: `coinDrop_${imageType}`,
-                transformation: [
-                    { quality: 'auto:good' },
-                    { fetch_format: 'auto' }
-                ]
-            });
+            const image = await ImageService.uploadImage(req.file, userId, imageType);
             if (isDev) logger.debug('[ProfileController: uploadImage] Image uploaded to Image Service');
 
-            profile[imageType === 'cover' ? 'coverPhoto' : 'profilePicture'] = result.secure_url;
+            profile[imageField] = image.url;
             await profile.save();
+
+            // The replaced picture would otherwise stay on Cloudinary forever
+            if (previousUrl) {
+                await ImageService.deleteImageByUrl(previousUrl, userId).catch(() => {});
+            }
 
             return res.status(200).json({
                 success: true,
                 profile: {
                     ...profile.toObject(),
-                    [imageType === 'cover' ? 'coverPhoto' : 'profilePicture']: result.secure_url
+                    [imageField]: image.url
                 },
                 message: '[Profile Controller: uploadImage] Profile image uploaded successfully'
             });
@@ -239,12 +245,12 @@ class ProfileController {
                 return res.status(404).json({ error: 'Profile not found' });
             }
 
-            const imageId = imageType === 'cover' ? 
+            const imageUrl = imageType === 'cover' ? 
                 profile.coverPhoto : 
                 profile.profilePicture;
 
-            if (imageId) {
-                await ImageService.deleteImage(imageId);
+            if (imageUrl) {
+                await ImageService.deleteImageByUrl(imageUrl, userId);
                 
                 // Update profile to remove image reference
                 const updateField = imageType === 'cover' ? 'coverPhoto' : 'profilePicture';

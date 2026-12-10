@@ -488,11 +488,10 @@ class PerformanceService extends EventEmitter {
         // Calculate statistics
         if (results.responseTimes.length > 0) {
             results.avgResponseTime = results.responseTimes.reduce((a, b) => a + b, 0) / results.responseTimes.length;
-            results.minResponseTime = Math.min(...results.responseTimes);
-            results.maxResponseTime = Math.max(...results.responseTimes);
-            
             // Calculate percentiles
             const sorted = [...results.responseTimes].sort((a, b) => a - b);
+            results.minResponseTime = sorted[0];
+            results.maxResponseTime = sorted[sorted.length - 1];
             results.p50 = sorted[Math.floor(sorted.length * 0.5)];
             results.p95 = sorted[Math.floor(sorted.length * 0.95)];
             results.p99 = sorted[Math.floor(sorted.length * 0.99)];
@@ -527,13 +526,18 @@ class PerformanceService extends EventEmitter {
                 // Execute operation
                 await operation();
                 
-                results.responseTimes.push(Date.now() - startTime);
+                // Samples are capped so a fast operation cannot exhaust memory
+                if (results.responseTimes.length < 100000) {
+                    results.responseTimes.push(Date.now() - startTime);
+                }
                 results.successfulRequests++;
             } catch (error) {
-                results.errors.push({
-                    timestamp: new Date(),
-                    error: error.message,
-                });
+                if (results.errors.length < 100) {
+                    results.errors.push({
+                        timestamp: new Date(),
+                        error: error.message,
+                    });
+                }
                 results.failedRequests++;
             }
 
