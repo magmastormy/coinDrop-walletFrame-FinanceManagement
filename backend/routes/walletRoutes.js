@@ -21,6 +21,24 @@ const walletCreationValidation = [
         .isLength({ min: 3, max: 3 }).withMessage('Currency must be a 3-letter ISO code')
 ];
 
+// Updates may send only the fields being changed
+const walletUpdateValidation = [
+    body('name')
+        .optional()
+        .trim()
+        .isLength({ min: 2, max: 50 }).withMessage('Wallet name must be between 2 and 50 characters'),
+    body('type')
+        .optional()
+        .isIn(['cash', 'bank', 'credit', 'investment', 'savings', 'other'])
+        .withMessage('Invalid wallet type'),
+    body('balance')
+        .optional()
+        .isFloat({ min: 0 }).withMessage('Balance must be a non-negative number'),
+    body('currency')
+        .optional()
+        .isLength({ min: 3, max: 3 }).withMessage('Currency must be a 3-letter ISO code')
+];
+
 // Protect all wallet routes
 router.use(authMiddleware);
 router.use(sanitizationMiddleware);
@@ -36,7 +54,7 @@ router.get('/', sanitizationMiddleware, WalletController.getUserWallets);
 router.get('/:id/budgets', sanitizationMiddleware, WalletController.getWalletBudgets);
 router.put('/:id', 
     sanitizationMiddleware, 
-    walletCreationValidation, 
+    walletUpdateValidation, 
     validationMiddleware, 
     WalletController.updateWallet
 );

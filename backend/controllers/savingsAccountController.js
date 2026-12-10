@@ -7,6 +7,7 @@ const Category = require('../models/Category');
 const mongoose = require('mongoose');
 const { ObjectId } = mongoose.Types;
 const { getAuthenticatedUserId } = require('../utils/authUser');
+const { startTransactionSession } = require('../utils/transactionSupport');
 const isDev = process.env.NODE_ENV !== 'production';
 
 class SavingsAccountController {
@@ -54,31 +55,44 @@ class SavingsAccountController {
                 return res.status(400).json({ error: 'Invalid wallet ID format' });
             }
 
-            const wallet = await Wallet.findOne({ _id: walletId, userId: userId, isActive: true });
+            if (accountId && !ObjectId.isValid(accountId)) {
+                return res.status(400).json({ error: 'Invalid savings account ID format' });
+            }
+
             const savingsAccountQuery = accountId 
                 ? { _id: accountId, userId: userId, isActive: true }
                 : { userId: userId, isActive: true };
-            const savingsAccount = await SavingsAccount.findOne(savingsAccountQuery);
-
-            if (!wallet) {
-                return res.status(404).json({ error: 'Wallet not found' });
-            }
+            const savingsAccount = await SavingsAccount.findOne(savingsAccountQuery).select('_id');
 
             if (!savingsAccount) {
                 return res.status(404).json({ error: 'Savings account not found' });
             }
 
-            if (wallet.balance < numericAmount) {
-                return res.status(400).json({ error: 'Insufficient funds in wallet' });
+            // The debit only applies while the wallet still covers it, so concurrent transfers cannot overdraw it
+            const debited = await Wallet.findOneAndUpdate(
+                { _id: walletId, userId: userId, isActive: true, balance: { $gte: numericAmount } },
+                { $inc: { balance: -numericAmount } }
+            );
+
+            if (!debited) {
+                const walletExists = await Wallet.exists({ _id: walletId, userId: userId, isActive: true });
+                return walletExists
+                    ? res.status(400).json({ error: 'Insufficient funds in wallet' })
+                    : res.status(404).json({ error: 'Wallet not found' });
             }
 
-            wallet.balance -= numericAmount;
-            savingsAccount.balance += numericAmount;
+            const credited = await SavingsAccount.findOneAndUpdate(
+                { _id: savingsAccount._id, userId: userId, isActive: true },
+                { $inc: { balance: numericAmount } },
+                { new: true }
+            );
 
-            await wallet.save();
-            await savingsAccount.save();
+            if (!credited) {
+                await Wallet.updateOne({ _id: walletId, userId: userId }, { $inc: { balance: numericAmount } });
+                return res.status(404).json({ error: 'Savings account not found' });
+            }
 
-            res.json({ message: 'Transfer successful', savingsAccount });
+            res.json({ message: 'Transfer successful', savingsAccount: credited });
         } catch (error) {
             res.status(500).json({ error: 'Transfer failed', details: error.message });
         }
@@ -127,18 +141,16 @@ class SavingsAccountController {
         let session = null;
         let targetWalletId = null;
         let operationId = new ObjectId().toString(); // Unique ID for tracking this operation
+        // What has been changed so far, so a failure without a transaction session can be undone
+        let claimedAccount = null;
+        let creditedWallet = null;
         
         try {
             if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Starting deletion process`);
             
-            // Check if we can use transactions (requires replica set)
-            const useTransaction = process.env.MONGODB_REPLICA_SET || false;
-            
-            // Start a MongoDB session for transaction
-            if (useTransaction) {
-                session = await mongoose.startSession();
-                session.startTransaction();
-            }
+            // Start a MongoDB session for transaction (null on a standalone server)
+            session = await startTransactionSession();
+            const sessionOptions = session ? { session } : {};
             
             // Get parameters from request
             const { id } = req.params;
@@ -166,30 +178,24 @@ class SavingsAccountController {
             
             if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Deleting account ${id} with transfer to wallet ${transferToWalletId || 'none'}`);
             
-            // Check if account is already deleted
-            const existingAccount = await SavingsAccount.findOne({ 
-                _id: id,
-                userId: userObjectId,
-                isActive: false
-            }).session(session);
+            // Close the account in one atomic step. The document it returns holds the balance that
+            // has to move, so a deposit landing mid-delete cannot be lost
+            const savingsAccount = await SavingsAccount.findOneAndUpdate(
+                { _id: id, userId: userObjectId, isActive: true },
+                { $set: { isActive: false, balance: 0, deletedAt: new Date() } },
+                { new: false, ...sessionOptions }
+            );
             
-            if (existingAccount) {
-                if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Account ${id} is already deleted`);
-                throw new Error('Account is already deleted');
-            }
-            
-            // Find the savings account to delete with a lock to prevent concurrent modifications
-            const savingsAccount = await SavingsAccount.findOne({ 
-                _id: id, 
-                userId: userObjectId,
-                isActive: true
-            }).session(session);
-            
-            // Check if savings account exists
             if (!savingsAccount) {
+                const alreadyDeleted = await SavingsAccount.exists({ _id: id, userId: userObjectId, isActive: false });
+                if (alreadyDeleted) {
+                    if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Account ${id} is already deleted`);
+                    throw new Error('Account is already deleted');
+                }
                 logger.error(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Savings account not found: ${id}`);
                 throw new Error('Savings account not found');
             }
+            claimedAccount = savingsAccount;
             
             const remainingBalance = parseFloat((Number(savingsAccount.balance || 0)).toFixed(2));
             const accountName = savingsAccount.name;
@@ -220,7 +226,7 @@ class SavingsAccountController {
                             type: 'income',
                             description: "Funds from closed accounts"
                         });
-                        accountClosureCategory = await newCategory.save({ session });
+                        accountClosureCategory = await newCategory.save(sessionOptions);
                     }
                 }
                 
@@ -245,10 +251,11 @@ class SavingsAccountController {
                     // No wallet specified, find or create a system wallet
                     try {
                         const systemWalletUtil = require('../utils/systemWalletUtil');
+                        // 0: the balance is credited below, and the util would credit it a second time
                         targetWallet = await systemWalletUtil.findOrCreateTargetWallet(
                             userObjectId, 
                             null, // No wallet to exclude
-                            remainingBalance,
+                            0,
                             session
                         );
                     } catch (walletError) {
@@ -266,49 +273,27 @@ class SavingsAccountController {
                 // Store the target wallet ID for the response
                 targetWalletId = targetWallet._id;
                 
-                // Update target wallet balance
-                const oldWalletBalance = targetWallet.balance;
-                targetWallet.balance = parseFloat((Number(targetWallet.balance || 0) + remainingBalance).toFixed(2));
-                await targetWallet.save({ session });
+                // Credit the target wallet
+                await Wallet.updateOne({ _id: targetWallet._id, userId: userObjectId }, { $inc: { balance: remainingBalance } }, sessionOptions);
+                creditedWallet = { id: targetWallet._id, amount: remainingBalance };
                 
-                if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Wallet balance updated from ${oldWalletBalance} to ${targetWallet.balance}`);
+                if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Wallet ${targetWallet._id} credited with ${remainingBalance}`);
                 
-                // Record the transaction
+                // Record the transaction (the schema stores the category as categoryId)
                 const transaction = new Transaction({
                     userId: userObjectId,
                     amount: remainingBalance,
                     type: 'transfer',
-                    category: accountClosureCategory._id,
+                    categoryId: accountClosureCategory._id,
                     description: `Transferred from deleted savings account: ${accountName}`,
-                    savingsAccountId: id,
                     walletId: targetWallet._id,
                     date: new Date(),
                 });
                 
-                await transaction.save({ session });
+                await transaction.save(sessionOptions);
                 
                 if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Transaction recorded for ${remainingBalance}`);
             }
-            
-            // Mark the savings account as deleted instead of completely removing it
-            const updateResult = await SavingsAccount.updateOne(
-                { _id: id, userId: userObjectId, isActive: true },
-                { 
-                    $set: { 
-                        isActive: false,
-                        balance: 0,
-                        deletedAt: new Date(),
-                        status: 'deleted'
-                    } 
-                }
-            ).session(session);
-            
-            if (updateResult.modifiedCount !== 1) {
-                logger.error(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Failed to update account status, modified count: ${updateResult.modifiedCount}`);
-                throw new Error('Failed to mark savings account as deleted');
-            }
-            
-            if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Savings account ${id} marked as deleted`);
             
             // Commit the transaction
             if (session) {
@@ -335,6 +320,21 @@ class SavingsAccountController {
                     if (isDev) logger.debug(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Transaction aborted`);
                 } catch (sessionError) {
                     logger.error(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Error aborting transaction: ${sessionError.message}`);
+                }
+            } else {
+                // No transaction to roll back, so undo the steps that already happened
+                try {
+                    if (creditedWallet) {
+                        await Wallet.updateOne({ _id: creditedWallet.id }, { $inc: { balance: -creditedWallet.amount } });
+                    }
+                    if (claimedAccount) {
+                        await SavingsAccount.updateOne(
+                            { _id: claimedAccount._id },
+                            { $set: { isActive: true, balance: claimedAccount.balance }, $unset: { deletedAt: 1 } }
+                        );
+                    }
+                } catch (undoError) {
+                    logger.error(`[SavingsAccountController - deleteSavingsAccount][${operationId}] Could not undo partial delete: ${undoError.message}`);
                 }
             }
             

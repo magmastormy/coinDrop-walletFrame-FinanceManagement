@@ -96,7 +96,7 @@ class WalletController {
             res.json({
                 wallets,
                 totalWallets: wallets.length,
-                totalBalance: wallets.reduce((sum, wallet) => sum + wallet.balance, 0)
+                totalBalance: roundMoney(wallets.reduce((sum, wallet) => sum + wallet.balance, 0))
             });
         } catch (error) {
             res.status(500).json({
@@ -117,11 +117,16 @@ class WalletController {
             const { id } = req.params;
             const userId = getAuthenticatedUserId(req);
 
-            // Ensure wallet belongs to the user
+            if (!mongoose.Types.ObjectId.isValid(id)) {
+                return res.status(400).json({ error: 'Invalid wallet ID format' });
+            }
+
+            // Ensure wallet belongs to the user (a deleted wallet can no longer be edited)
             const wallet = await Wallet.findOneAndUpdate(
                 { 
                     _id: id, 
-                    userId
+                    userId,
+                    isActive: { $ne: false }
                 },
                 { $set: pickWalletFields(req.body) },
                 { 
@@ -181,6 +186,13 @@ class WalletController {
             const userId = getAuthenticatedUserId(req);
             
             if (isDev) logger.debug(`[WalletController - deleteWallet] Deleting wallet ${id} with transfer to wallet ${transferToWalletId || 'none'}`);
+            
+            if (!mongoose.Types.ObjectId.isValid(id) || (transferToWalletId && !mongoose.Types.ObjectId.isValid(transferToWalletId))) {
+                await safeAbort(session);
+                return res.status(400).json({
+                    error: 'Invalid wallet ID format'
+                });
+            }
             
             if (transferToWalletId && String(transferToWalletId) === String(id)) {
                 await safeAbort(session);
@@ -247,7 +259,7 @@ class WalletController {
                         targetWallet = await systemWalletUtil.findOrCreateTargetWallet(
                             userId, 
                             id, // Exclude the wallet being deleted
-                            remainingBalance,
+                            0, // The balance is credited below; passing it here would credit it twice
                             session
                         );
                     } catch (utilError) {
@@ -392,10 +404,7 @@ class WalletController {
             logger.error('[WalletController - deleteWallet] Error:', error);
             
             // Abort transaction if we're using one
-            if (session) {
-                await session.abortTransaction();
-                session.endSession();
-            }
+            await safeAbort(session);
             
             res.status(500).json({
                 error: 'Wallet deletion failed',
@@ -474,7 +483,8 @@ class WalletController {
             // Find source wallet
             const sourceWallet = await withSession(Wallet.findOne({ 
                 _id: fromWalletId, 
-                userId 
+                userId,
+                isActive: { $ne: false }
             }), session);
             
             if (!sourceWallet) {
@@ -501,7 +511,8 @@ class WalletController {
             // Find destination wallet
             const destWallet = await withSession(Wallet.findOne({ 
                 _id: toWalletId, 
-                userId 
+                userId,
+                isActive: { $ne: false }
             }), session);
             
             if (!destWallet) {
@@ -514,12 +525,37 @@ class WalletController {
                 });
             }
             
-            // Update balances
-            sourceWallet.balance = roundMoney(sourceWallet.balance - transferAmount);
-            destWallet.balance = roundMoney(destWallet.balance + transferAmount);
-            
-            await saveWithSession(sourceWallet, session);
-            await saveWithSession(destWallet, session);
+            // Update balances. The debit is conditional on the balance still covering it, so two
+            // simultaneous transfers cannot both pass the check above and overdraw the wallet
+            const debited = await Wallet.findOneAndUpdate(
+                { _id: sourceWallet._id, userId, isActive: { $ne: false }, balance: { $gte: transferAmount } },
+                { $inc: { balance: -transferAmount } },
+                { new: true, session: session || undefined }
+            );
+            if (!debited) {
+                await safeAbort(session);
+                return res.status(400).json({
+                    error: 'Insufficient funds',
+                    details: 'The wallet balance changed before the transfer could complete'
+                });
+            }
+            const credited = await Wallet.findOneAndUpdate(
+                { _id: destWallet._id, userId, isActive: { $ne: false } },
+                { $inc: { balance: transferAmount } },
+                { new: true, session: session || undefined }
+            );
+            if (!credited) {
+                // Without a session the debit is already applied; put it back
+                if (!session) {
+                    await Wallet.updateOne({ _id: sourceWallet._id, userId }, { $inc: { balance: transferAmount } });
+                }
+                await safeAbort(session);
+                return res.status(404).json({
+                    error: 'Destination wallet not found'
+                });
+            }
+            sourceWallet.balance = roundMoney(debited.balance);
+            destWallet.balance = roundMoney(credited.balance);
             
             // Commit transaction if we're using one
             if (session) {
@@ -623,6 +659,10 @@ class WalletController {
         try {
             const { id } = req.params;
             const userId = getAuthenticatedUserId(req);
+            
+            if (!mongoose.Types.ObjectId.isValid(id)) {
+                return res.status(400).json({ error: 'Invalid wallet ID format' });
+            }
             
             // Verify wallet belongs to user
             const wallet = await Wallet.findOne({ _id: id, userId });

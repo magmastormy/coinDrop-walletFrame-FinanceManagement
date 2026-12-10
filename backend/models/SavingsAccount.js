@@ -19,6 +19,7 @@ const SavingsAccountSchema = new mongoose.Schema({
         type: Boolean,
         default: true
     },
+    deletedAt: Date,
     automation: {
         enabled: {
             type: Boolean,
