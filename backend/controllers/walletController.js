@@ -1,3 +1,4 @@
+const { toIdString } = require('../utils/idUtils');
 const logger = require('../utils/logger');
 
 const Wallet = require('../models/Wallet');
@@ -182,12 +183,12 @@ class WalletController {
             
             // Get parameters from request
             const { id } = req.params;
-            const { transferToWalletId } = req.body || {};
+            const transferToWalletId = toIdString((req.body || {}).transferToWalletId);
             const userId = getAuthenticatedUserId(req);
             
             if (isDev) logger.debug(`[WalletController - deleteWallet] Deleting wallet ${id} with transfer to wallet ${transferToWalletId || 'none'}`);
             
-            if (!mongoose.Types.ObjectId.isValid(id) || (transferToWalletId && !mongoose.Types.ObjectId.isValid(transferToWalletId))) {
+            if (!mongoose.Types.ObjectId.isValid(id) || ((req.body || {}).transferToWalletId && !transferToWalletId)) {
                 await safeAbort(session);
                 return res.status(400).json({
                     error: 'Invalid wallet ID format'

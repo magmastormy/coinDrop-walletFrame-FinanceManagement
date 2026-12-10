@@ -1,3 +1,4 @@
+const { toIdString } = require('../utils/idUtils');
 const Transaction = require('../models/Transaction');
 const Wallet = require('../models/Wallet');
 const Budget = require('../models/Budget');
@@ -39,7 +40,11 @@ transactionQueue = null;
 async function processTransactionJob(job) {
     const startedAt = Date.now();
     try {
-        const { userId, amount, type, category, description, walletId, date, savingsAccountId, priority = 1 } = job.data;
+        const { userId, amount, type, category, description, walletId: rawWalletId, date, savingsAccountId, priority = 1 } = job.data;
+        const walletId = toIdString(rawWalletId);
+        if (rawWalletId && !walletId) {
+            throw new Error('Invalid wallet id');
+        }
         
         logger.info(`🔄 Processing transaction job ${job.id} with priority ${priority}`);
         

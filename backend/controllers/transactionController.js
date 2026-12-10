@@ -287,6 +287,9 @@ class TransactionController {
                 errors: errors.slice(0, 20)
             });
         } catch (error) {
+            if (error.statusCode === 413) {
+                return res.status(413).json({ status: 'fail', message: 'CSV file is too large' });
+            }
             logger.error('CSV import failed:', {
                 error: error.message,
                 stack: error.stack,

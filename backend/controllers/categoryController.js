@@ -1,3 +1,4 @@
+const { toIdString, toIdStrings } = require('../utils/idUtils');
 const logger = require('../utils/logger');
 
 const Category = require('../models/Category');
@@ -777,23 +778,25 @@ class CategoryController {
      */
     static async batchCategorizeTransactions(req, res) {
         try {
-            const { transactionIds, categoryId } = req.body;
+            const { transactionIds: rawTransactionIds, categoryId: rawCategoryId } = req.body;
             const userId = getAuthenticatedUserId(req);
+            const transactionIds = toIdStrings(rawTransactionIds);
+            const categoryId = toIdString(rawCategoryId);
 
             // Validate inputs
-            if (!Array.isArray(transactionIds) || !categoryId) {
+            if (!Array.isArray(rawTransactionIds) || !rawCategoryId) {
                 return res.status(400).json({ 
                     error: 'Invalid input',
                     details: 'transactionIds must be an array, and categoryId is required' 
                 });
             }
 
-            if (transactionIds.length > 1000 || !transactionIds.every(id => mongoose.isValidObjectId(id))) {
+            if (rawTransactionIds.length > 1000 || !transactionIds) {
                 return res.status(400).json({ error: 'transactionIds must be up to 1000 valid ids' });
             }
 
             // The target must be one of the user's own categories
-            const ownsCategory = mongoose.isValidObjectId(categoryId)
+            const ownsCategory = categoryId
                 ? await Category.exists({ _id: categoryId, userId })
                 : null;
             if (!ownsCategory) {

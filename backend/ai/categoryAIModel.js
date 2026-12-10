@@ -1,3 +1,4 @@
+const { toIdString } = require('../utils/idUtils');
 const logger = require('../utils/logger');
 
 // backend/ai/categoryAIModel.js
@@ -129,8 +130,10 @@ class CategoryAIModel {
   /**
    * Learn from user corrections (feedback loop)
    */
-  async learnCorrection(description, categoryId) {
+  async learnCorrection(description, rawCategoryId) {
     const key = description.toLowerCase().trim();
+    const categoryId = toIdString(rawCategoryId);
+    if (!categoryId) return;
     
     // Store in learning cache
     this.learningCache.set(key, categoryId);

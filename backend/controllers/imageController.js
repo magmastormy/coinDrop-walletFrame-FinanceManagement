@@ -1,3 +1,4 @@
+const { removeUploadedFile } = require('../utils/uploadUtils');
 const cloudinary = require('cloudinary').v2;
 const fs = require('fs').promises;
 const Image = require('../models/Image');
@@ -47,7 +48,7 @@ class ImageController {
             res.status(400).json({ error: error.message });
         } finally {
             if (filePath) {
-                await fs.unlink(filePath).catch(() => {});
+                await removeUploadedFile(filePath);
             }
         }
     }

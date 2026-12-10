@@ -1,3 +1,4 @@
+const { removeUploadedFile } = require('../utils/uploadUtils');
 const cloudinary = require('cloudinary').v2;
 const fs = require('fs').promises;
 const Image = require('../models/Image');
@@ -28,7 +29,7 @@ class ImageService {
             });
             throw error;
         } finally {
-            await fs.unlink(file.path).catch(() => {});
+            await removeUploadedFile(file.path);
         }
     }
 

@@ -1,3 +1,4 @@
+const { toIdString } = require('../utils/idUtils');
 const Transaction = require('../models/Transaction');
 const BudgetService = require('./budgetService');
 const mongoose = require('mongoose');
@@ -21,6 +22,13 @@ const buildDateRange = (startDate, endDate) => {
     if (startDate) range.$gte = new Date(startDate);
     if (endDate) range.$lte = new Date(endDate);
     return Object.keys(range).length > 0 ? range : undefined;
+};
+
+// Only plain values reach the query, so an object such as ?walletId[$ne]=x cannot act as a query operator
+const applyEntityFilters = (query, { type, category, walletId }) => {
+    if (['income', 'expense', 'transfer'].includes(type)) query.type = type;
+    if (toIdString(category)) query.categoryId = toIdString(category);
+    if (toIdString(walletId)) query.walletId = toIdString(walletId);
 };
 
 class TransactionService {
@@ -312,9 +320,7 @@ class TransactionService {
         };
 
         // Add optional filters
-        if (type) query.type = type;
-        if (category) query.categoryId = category;
-        if (walletId) query.walletId = walletId;
+        applyEntityFilters(query, { type, category, walletId });
 
         const sortObject = buildSort(sortBy, sortOrder);
 
@@ -368,9 +374,7 @@ class TransactionService {
         const query = { userId };
 
         // Add filters
-        if (type) query.type = type;
-        if (category) query.categoryId = category;
-        if (walletId) query.walletId = walletId;
+        applyEntityFilters(query, { type, category, walletId });
         
         const dateRange = buildDateRange(startDate, endDate);
         if (dateRange) {

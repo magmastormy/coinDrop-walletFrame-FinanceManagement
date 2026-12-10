@@ -7,6 +7,7 @@ const Category = require('../models/Category');
 const mongoose = require('mongoose');
 const { ObjectId } = mongoose.Types;
 const { getAuthenticatedUserId } = require('../utils/authUser');
+const { toIdString } = require('../utils/idUtils');
 const { startTransactionSession } = require('../utils/transactionSupport');
 const isDev = process.env.NODE_ENV !== 'production';
 
@@ -73,20 +74,22 @@ class SavingsAccountController {
 
     static async transferToSavings(req, res) {
         try {
-            const { amount, accountId } = req.body;
-            const walletId = req.body.walletId || req.body.sourceWalletId;
+            const { amount } = req.body;
+            const rawWalletId = req.body.walletId || req.body.sourceWalletId;
             const userId = getAuthenticatedUserId(req);
             const numericAmount = Number(amount);
+            const walletId = toIdString(rawWalletId);
+            const accountId = toIdString(req.body.accountId);
 
             if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
                 return res.status(400).json({ error: 'Amount must be a positive number' });
             }
 
-            if (!ObjectId.isValid(walletId)) {
+            if (!walletId) {
                 return res.status(400).json({ error: 'Invalid wallet ID format' });
             }
 
-            if (accountId && !ObjectId.isValid(accountId)) {
+            if (req.body.accountId && !accountId) {
                 return res.status(400).json({ error: 'Invalid savings account ID format' });
             }
 

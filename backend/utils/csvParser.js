@@ -3,7 +3,15 @@
  * @param {string} text - Raw CSV content
  * @returns {Array<Array<string>>} Rows of cell values (empty lines are dropped)
  */
+const MAX_CSV_LENGTH = 5 * 1024 * 1024;
+
 const parseCsv = (text) => {
+    if (String(text || '').length > MAX_CSV_LENGTH) {
+        const error = new Error('CSV file is too large');
+        error.statusCode = 413;
+        throw error;
+    }
+
     const rows = [];
     let row = [];
     let cell = '';

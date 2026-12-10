@@ -1,3 +1,4 @@
+const { removeUploadedFile } = require('../utils/uploadUtils');
 const logger = require('../utils/logger');
 
 const express = require('express');
@@ -163,7 +164,7 @@ router.post('/analyze', authMiddleware, upload.single('receipt'), async (req, re
     } finally {
         // Receipts are personal financial documents, keep them only while they are analysed
         if (req.file) {
-            await fs.unlink(req.file.path).catch(() => {});
+            await removeUploadedFile(req.file.path);
         }
     }
 });

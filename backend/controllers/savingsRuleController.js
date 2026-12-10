@@ -1,3 +1,4 @@
+const { toIdString } = require('../utils/idUtils');
 const logger = require('../utils/logger');
 
 const mongoose = require('mongoose');
@@ -210,9 +211,11 @@ class SavingsRuleController {
     static async setupAutoTransfer(req, res) {
         try {
             const userId = getAuthenticatedUserId(req);
-            const { sourceWalletId, targetAccountId, amount, frequency, startDate } = req.body;
+            const { amount, frequency, startDate } = req.body;
+            const sourceWalletId = toIdString(req.body.sourceWalletId);
+            const targetAccountId = toIdString(req.body.targetAccountId);
             
-            if (!userId || !sourceWalletId || !targetAccountId || !amount) {
+            if (!userId || !req.body.sourceWalletId || !req.body.targetAccountId || !amount) {
                 return res.status(400).json({ error: 'Missing required fields' });
             }
 
@@ -223,7 +226,7 @@ class SavingsRuleController {
             if (frequency !== undefined && !['daily', 'weekly', 'monthly', 'none'].includes(frequency)) {
                 return res.status(400).json({ error: 'Frequency must be daily, weekly, monthly or none' });
             }
-            if (!mongoose.isValidObjectId(sourceWalletId) || !mongoose.isValidObjectId(targetAccountId)) {
+            if (!sourceWalletId || !targetAccountId) {
                 return res.status(400).json({ error: 'Invalid wallet or savings account id' });
             }
 

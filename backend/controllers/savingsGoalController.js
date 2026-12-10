@@ -1,3 +1,4 @@
+const { toIdString } = require('../utils/idUtils');
 const logger = require('../utils/logger');
 
 const SavingsGoal = require('../models/SavingsGoal');
@@ -242,7 +243,8 @@ class SavingsGoalController {
             
             try {
             const { goalId } = req.params;
-            const { amount, sourceType, sourceId } = req.body;
+            const { amount, sourceType } = req.body;
+            const sourceId = toIdString(req.body.sourceId);
             const userId = getAuthenticatedUserId(req);
             const numericAmount = Number(amount);
 
@@ -256,6 +258,10 @@ class SavingsGoalController {
             // Validate minimum contribution amount (prevent fractional cents)
             if (numericAmount < 0.01) {
                 throw new Error('Minimum contribution is $0.01');
+            }
+
+            if (!sourceId) {
+                throw new Error('A valid source id is required');
             }
 
             // Make sure the goal exists before any money moves

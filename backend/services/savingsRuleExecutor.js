@@ -1,3 +1,4 @@
+const { toIdString } = require('../utils/idUtils');
 const SavingsRule = require('../models/SavingsRule');
 const Transaction = require('../models/Transaction');
 const Wallet = require('../models/Wallet');
@@ -46,8 +47,9 @@ async function creditTarget(userId, goalId, amount) {
  * refunded if there is nothing to credit.
  * @returns {Number|null} - amount saved, or null when nothing was moved
  */
-async function transferToSavings(userId, rule, walletId, amount, description) {
+async function transferToSavings(userId, rule, rawWalletId, amount, description) {
     const saveAmount = round2(amount);
+    const walletId = toIdString(rawWalletId);
     if (!(saveAmount > 0) || !walletId) {
         return null;
     }
