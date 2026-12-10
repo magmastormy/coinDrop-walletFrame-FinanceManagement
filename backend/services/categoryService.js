@@ -3,7 +3,6 @@ const logger = require('../utils/logger');
 // backend/services/categoryService.js
 const mongoose = require('mongoose');
 const Category = require('../models/Category');
-const CategoryAIModel = require('../ai/categoryAIModel');
 const CategoryAIService = require('../ai/categoryAIService');
 
 // Escape user-provided text before building a RegExp from it (names may contain ( + * ? etc.)
@@ -14,17 +13,17 @@ class CategoryService {
     await CategoryAIService.initialize();
   }
 
-  async suggestCategory(description) {
-    return await CategoryAIService.matchOrCreateCategory(description);
+  async suggestCategory(description, userId) {
+    return await CategoryAIService.matchOrCreateCategory(description, userId);
   }
 
   // Non-AI methods (e.g., CRUD)
-  async createCategory(name, parentId) {
-    return await Category.create({ name, parentId });
+  async createCategory(name, userId, type = 'expense') {
+    return await Category.create({ name, userId, type });
   }
 
-  async listCategories() {
-    return await Category.find({});
+  async listCategories(userId) {
+    return await Category.find({ userId });
   }
 
   async handleUserSelection(userId, transactionDescription, selectedCategory) {
@@ -46,10 +45,11 @@ class CategoryService {
       name: selectedCategory.name,
       type: selectedCategory.type || 'expense',
       userId,
-      patterns: [selectedCategory.suggestedPattern]
+      patterns: typeof selectedCategory.suggestedPattern === 'string' && selectedCategory.suggestedPattern.trim()
+        ? [{ pattern: selectedCategory.suggestedPattern.trim(), confidence: 1 }]
+        : []
     });
 
-    await CategoryAIModel.loadCategories(await Category.find({ userId }));
     return { ...newCategory.toObject(), isNew: false };
   }
 

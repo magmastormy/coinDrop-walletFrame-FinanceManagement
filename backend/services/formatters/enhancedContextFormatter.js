@@ -148,7 +148,7 @@ function formatEnhancedBudgetSection(ctx, lines, questionAnalysis = null) {
         }
         
         if (budget.walletId) {
-          const wallet = ctx.wallets?.find(w => w._id === budget.walletId);
+          const wallet = ctx.wallets?.find(w => String(w._id) === String(budget.walletId));
           if (wallet) {
             lines.push(`  • Linked wallet: ${wallet.name}`);
           }
@@ -347,7 +347,7 @@ function formatEnhancedTransactionsSection(ctx, lines, questionAnalysis) {
     lines.push(`- Category: ${mostRecent.category?.name || 'Uncategorized'}`);
     lines.push(`- Date: ${dateFormatter.format(new Date(mostRecent.date))}`);
     if (mostRecent.walletId) {
-      const wallet = ctx.wallets?.find(w => w._id === mostRecent.walletId);
+      const wallet = ctx.wallets?.find(w => String(w._id) === String(mostRecent.walletId));
       if (wallet) {
         lines.push(`- Wallet: ${wallet.name}`);
       }

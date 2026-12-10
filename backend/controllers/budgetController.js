@@ -7,6 +7,7 @@ const mongoose = require('mongoose');
 const Wallet = require('../models/Wallet');
 const { getAuthenticatedUserId } = require('../utils/authUser');
 const cacheUtil = require('../utils/cacheUtil');
+const BudgetService = require('../services/budgetService');
 
 // Fields a client may set; spent/committed/isActive/userId are managed by the server
 const BUDGET_WRITABLE_FIELDS = ['name', 'type', 'period', 'startDate', 'endDate', 'walletId', 'includeSubcategories', 'automation', 'category'];
@@ -511,24 +512,7 @@ class BudgetController {
                 }
 
                 // The next period starts the day after the previous one ended
-                const nextStartDate = new Date(budget.endDate);
-                nextStartDate.setDate(nextStartDate.getDate() + 1);
-                const nextEndDate = new Date(nextStartDate);
-                
-                // Determine the end of the next period based on the budget period
-                switch (budget.period) {
-                    case 'daily':
-                        break;
-                    case 'weekly':
-                        nextEndDate.setDate(nextEndDate.getDate() + 6);
-                        break;
-                    case 'monthly':
-                        nextEndDate.setMonth(nextEndDate.getMonth() + 1, 0); // Last day of month
-                        break;
-                    case 'yearly':
-                        nextEndDate.setMonth(11, 31); // Last day of year
-                        break;
-                }
+                const { startDate: nextStartDate, endDate: nextEndDate } = BudgetService.getNextPeriod(budget.endDate, budget.period);
 
                 // Create new budget for next period
                 const newBudget = new Budget({

@@ -58,7 +58,7 @@ async function processTransactionJob(job) {
             try {
                 // Use circuit breaker for AI service calls
                 const suggestedCategory = await circuitBreakers.aiService.execute(
-                    () => CategoryService.suggestCategory(description),
+                    () => CategoryService.suggestCategory(description, userId),
                     () => 'Other' // Fallback category name if AI service fails
                 );
                 finalCategory = await CategoryService.handleCategory(suggestedCategory, userId);

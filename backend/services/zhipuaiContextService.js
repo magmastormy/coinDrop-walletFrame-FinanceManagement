@@ -9,6 +9,9 @@ const contextFormatter = require('./formatters/contextFormatter');
 const cacheUtil = require('../utils/cacheUtil');
 const logger = require('../utils/logger');
 
+// Wallet types that count as money you can spend right away
+const LIQUID_WALLET_TYPES = ['cash', 'bank', 'savings'];
+
 class ZhipuAIContextService {
   constructor() {
     this.isDev = process.env.NODE_ENV !== 'production';
@@ -22,7 +25,7 @@ class ZhipuAIContextService {
       const wallets = await Wallet.find({ userId, isActive: true });
       const total = wallets.reduce((sum, w) => sum + w.balance, 0);
       const liquid = wallets
-        .filter(w => ['checking', 'savings'].includes(w.type))
+        .filter(w => LIQUID_WALLET_TYPES.includes(w.type))
         .reduce((sum, w) => sum + w.balance, 0);
       return { total, liquid };
     } catch (error) {
@@ -69,7 +72,7 @@ class ZhipuAIContextService {
       // Fetch all data in parallel to improve performance
       const [wallets, recentTransactions, budgets, savingsGoals, categories, savingsAccounts, monthlyTx, netWorth] = await Promise.all([
         // Fetch wallets with lean() for better performance
-        Wallet.find({ userId }).lean().catch(error => {
+        Wallet.find({ userId, isActive: true }).lean().catch(error => {
           logger.error(`[contextService:getContext] Error fetching wallets: ${error.message}`);
           return [];
         }),
@@ -103,7 +106,7 @@ class ZhipuAIContextService {
           return [];
         }),
         // Fetch savings accounts
-        SavingsAccount.find({ userId }).lean().catch(error => {
+        SavingsAccount.find({ userId, isActive: true }).lean().catch(error => {
           logger.error(`[contextService:getContext] Error fetching savings accounts: ${error.message}`);
           return [];
         }),
@@ -187,15 +190,18 @@ class ZhipuAIContextService {
   async getMonthlyTransactions(userId) {
     const now = new Date();
     const startDate = new Date(now.getFullYear(), now.getMonth(), 1);
-    const endDate = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    // First moment of next month, so the last day of this month is included
+    const endDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
     const transactions = await Transaction.find({
       userId,
+      type: { $in: ['income', 'expense'] },
       date: { $gte: startDate, $lt: endDate }
     }).lean();
 
-    const expenses = transactions.filter(tx => tx.amount < 0);
-    const income = transactions.filter(tx => tx.amount > 0);
+    // Amounts are always positive: the transaction type says which way the money moved
+    const expenses = transactions.filter(tx => tx.type === 'expense');
+    const income = transactions.filter(tx => tx.type === 'income');
 
     return {
       expenses,
@@ -209,8 +215,8 @@ class ZhipuAIContextService {
    * Calculate net worth
    */
   async calculateNetWorth(userId) {
-    const wallets = await Wallet.find({ userId }).lean();
-    const savingsAccounts = await SavingsAccount.find({ userId }).lean();
+    const wallets = await Wallet.find({ userId, isActive: true }).lean();
+    const savingsAccounts = await SavingsAccount.find({ userId, isActive: true }).lean();
     
     const walletTotal = wallets.reduce((sum, w) => sum + w.balance, 0);
     const savingsTotal = savingsAccounts.reduce((sum, a) => sum + a.balance, 0);
@@ -218,7 +224,7 @@ class ZhipuAIContextService {
     return {
       total: walletTotal + savingsTotal,
       liquid: wallets
-        .filter(w => ['checking', 'savings'].includes(w.type))
+        .filter(w => LIQUID_WALLET_TYPES.includes(w.type))
         .reduce((sum, w) => sum + w.balance, 0) + savingsTotal
     };
   }
