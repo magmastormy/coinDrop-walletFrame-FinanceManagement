@@ -1,6 +1,7 @@
 const express = require('express');
 const { authMiddleware } = require('../middleware/authMiddleware');
 const Transaction = require('../models/Transaction');
+const { getAuthenticatedUserId } = require('../utils/authUser');
 const UserProfile = require('../models/UserProfile');
 const AnalyticsController = require('../controllers/analyticsController');
 const { query } = require('express-validator');
@@ -151,32 +152,81 @@ router.get('/financial-health', async (req, res) => {
     }
 });
 
+// Smallest cohort we compare against, so one person's numbers can't be inferred from the result
+const MIN_COMMUNITY_SIZE = 5;
+const COMMUNITY_WINDOW_DAYS = 90;
+
+const percentileOf = (value, sortedValues) => {
+    if (!sortedValues.length) return null;
+    const below = sortedValues.filter((other) => other < value).length;
+    const equal = sortedValues.filter((other) => other === value).length;
+    return Math.round(((below + equal / 2) / sortedValues.length) * 100);
+};
+
 router.get('/community-comparison', async (req, res) => {
     try {
-        const communityMetrics = await Transaction.aggregate([
-            { $match: { userId: req.user._id } },
+        const userId = getAuthenticatedUserId(req);
+        const since = new Date(Date.now() - COMMUNITY_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+
+        const perUser = await Transaction.aggregate([
+            { $match: { date: { $gte: since }, type: { $in: ['income', 'expense'] } } },
             { $group: {
-                _id: '$type',
-                averageAmount: { $avg: '$amount' },
-                totalTransactions: { $sum: 1 }
+                _id: '$userId',
+                income: { $sum: { $cond: [{ $eq: ['$type', 'income'] }, '$amount', 0] } },
+                expenses: { $sum: { $cond: [{ $eq: ['$type', 'expense'] }, '$amount', 0] } }
+            }},
+            { $match: { income: { $gt: 0 } } },
+            { $project: {
+                savingsRate: { $multiply: [{ $divide: [{ $subtract: ['$income', '$expenses'] }, '$income'] }, 100] },
+                spendingRatio: { $multiply: [{ $divide: ['$expenses', '$income'] }, 100] }
             }}
         ]);
 
+        const mine = perUser.find((entry) => String(entry._id) === String(userId));
+        if (!mine) {
+            return res.json({
+                available: false,
+                reason: `Add income and expense transactions from the last ${COMMUNITY_WINDOW_DAYS} days to see how you compare.`
+            });
+        }
+        if (perUser.length < MIN_COMMUNITY_SIZE) {
+            return res.json({
+                available: false,
+                reason: 'Not enough community data yet to make a meaningful comparison.'
+            });
+        }
+
+        const savingsRates = perUser.map((entry) => entry.savingsRate).sort((a, b) => a - b);
+        const spendingRatios = perUser.map((entry) => entry.spendingRatio).sort((a, b) => a - b);
+        const average = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+        const savingsPercentile = percentileOf(mine.savingsRate, savingsRates);
+        const spendingPercentile = percentileOf(mine.spendingRatio, spendingRatios);
+
+        const recommendations = [];
+        if (savingsPercentile >= 60) recommendations.push('You are saving a larger share of your income than most people.');
+        else if (savingsPercentile <= 40) recommendations.push('Most people save a larger share of their income than you. Even a small automatic transfer to savings helps.');
+        if (spendingPercentile >= 60) recommendations.push('You spend a larger share of your income than most people. Review your biggest categories for cuts.');
+
         res.json({
-            communityMetrics,
-            percentileRank: {
-                savings: 75,
-                spending: 50,
-                investment: 60
+            available: true,
+            windowDays: COMMUNITY_WINDOW_DAYS,
+            communitySize: perUser.length,
+            you: {
+                savingsRate: Math.round(mine.savingsRate * 10) / 10,
+                spendingRatio: Math.round(mine.spendingRatio * 10) / 10
             },
-            recommendations: [
-                'Your saving rate is above average',
-                'Consider reducing spending in entertainment category',
-                'Your investment strategy aligns with community trends'
-            ]
+            community: {
+                averageSavingsRate: Math.round(average(savingsRates) * 10) / 10,
+                averageSpendingRatio: Math.round(average(spendingRatios) * 10) / 10
+            },
+            percentileRank: {
+                savings: savingsPercentile,
+                spending: spendingPercentile
+            },
+            recommendations
         });
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Failed to compare with the community' });
     }
 });
 
