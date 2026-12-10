@@ -148,65 +148,19 @@ export const savingsAccountService = {
         return response;
     },
 
-    createSavingsTransaction: async ({ accountId, amount, description, category }) => {
-        const response = await axiosInstance.post(`${API_URL}/${accountId}/transactions`, {
-            amount: parseFloat(amount),
-            description,
-            category
-        });
-        return response;
+
+    getSavingsTransactions: async () => {
+        const response = await axiosInstance.get(`${API_URL}/transactions`);
+        return Array.isArray(response) ? response : [];
     },
 
-    getSavingsTransactions: async userId => {
-        const response = await axiosInstance.get(`${API_URL}/transactions/${userId}`);
-        return response;
-    },
 
-    transferToSavings: async (_userId, amount, sourceWalletId) => {
-        const response = await axiosInstance.post(`${API_URL}/transfer`, {
-            amount,
-            sourceWalletId
-        });
-        return response;
-    },
 
-    withdrawFromSavingsLegacy: async (_userId, amount, targetWalletId) => {
-        const response = await axiosInstance.post(`${API_URL}/withdraw`, {
-            amount,
-            targetWalletId
-        });
-        return response;
-    },
 
-    setupAutomaticSavings: async (_userId, config) => {
-        const response = await axiosInstance.post(`${API_URL}/automatic-setup`, config);
-        return response;
-    },
 
-    updateAutomaticSavings: async (_userId, config) => {
-        const response = await axiosInstance.put(`${API_URL}/automatic-settings`, config);
-        return response;
-    },
 
-    getAutoTransferSettings: async () => {
-        const response = await axiosInstance.get(`${API_URL}/automatic-settings`);
-        return response;
-    },
 
-    deleteAutoTransfer: async (transferId) => {
-        const response = await axiosInstance.delete(`${API_URL}/automatic-settings/${transferId}`);
-        return response;
-    },
 
-    updateGoalBasedSavings: async (goalId, config) => {
-        const response = await axiosInstance.put(`${API_URL}/goal-based/${goalId}`, config);
-        return response;
-    },
-
-    getGoalBasedSavings: async (goalId) => {
-        const response = await axiosInstance.get(`${API_URL}/goal-based/${goalId}`);
-        return response;
-    }
 };
 
 export default savingsAccountService;

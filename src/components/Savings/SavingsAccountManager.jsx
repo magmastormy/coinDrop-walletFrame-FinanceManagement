@@ -237,7 +237,7 @@ const SavingsAccountManager = () => {
     const handleSetupAutoTransfer = async () => {
         try {
             setIsLoading(true);
-            await savingsAccountService.setupAutomaticSavings(user.id, autoTransferForm);
+            await savingsRuleService.setupAutoTransfer(autoTransferForm);
             toast.success('Auto-transfer setup successfully');
             setModalState(prev => ({ ...prev, autoTransfer: { open: false } }));
             setAutoTransferForm({

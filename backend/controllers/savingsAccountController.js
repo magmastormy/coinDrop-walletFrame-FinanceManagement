@@ -10,6 +10,35 @@ const { getAuthenticatedUserId } = require('../utils/authUser');
 const { startTransactionSession } = require('../utils/transactionSupport');
 const isDev = process.env.NODE_ENV !== 'production';
 
+// Appends an activity entry to the account's log, keeping only the newest entries
+const logActivity = (accountId, userId, entry) => SavingsAccount.updateOne(
+    { _id: accountId, userId },
+    { $push: { transactions: { $each: [entry], $slice: -SavingsAccount.MAX_ACTIVITY_ENTRIES } } }
+).catch((error) => {
+    if (isDev) logger.error(`[SavingsAccountController - logActivity] ${error.message}`);
+});
+
+const parseActivityDate = (value) => {
+    const parsed = value ? new Date(value) : new Date();
+    return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+};
+
+const ACCOUNT_TYPES = ['emergency', 'goal', 'retirement', 'education', 'vacation', 'custom'];
+
+// Picks the optional profile fields the validator allows and normalizes them
+const pickProfileFields = (body) => {
+    const fields = {};
+    if (ACCOUNT_TYPES.includes(body.type)) fields.type = body.type;
+    if (body.targetAmount !== undefined && Number.isFinite(Number(body.targetAmount)) && Number(body.targetAmount) >= 0) {
+        fields.targetAmount = Number(body.targetAmount);
+    }
+    if (typeof body.currency === 'string' && body.currency.trim().length === 3) {
+        fields.currency = body.currency.trim().toUpperCase();
+    }
+    if (typeof body.description === 'string') fields.description = body.description.trim().slice(0, 500);
+    return fields;
+};
+
 class SavingsAccountController {
     static async createSavingsAccount(req, res) {
         try {
@@ -32,7 +61,8 @@ class SavingsAccountController {
                 userId: userId,
                 name: normalizedName,
                 balance: numericInitialBalance,
-                automation
+                automation,
+                ...pickProfileFields(req.body)
             });
             await savingsAccount.save();
             res.status(201).json(savingsAccount);
@@ -43,7 +73,8 @@ class SavingsAccountController {
 
     static async transferToSavings(req, res) {
         try {
-            const { amount, walletId, accountId } = req.body;
+            const { amount, accountId } = req.body;
+            const walletId = req.body.walletId || req.body.sourceWalletId;
             const userId = getAuthenticatedUserId(req);
             const numericAmount = Number(amount);
 
@@ -91,6 +122,13 @@ class SavingsAccountController {
                 await Wallet.updateOne({ _id: walletId, userId: userId }, { $inc: { balance: numericAmount } });
                 return res.status(404).json({ error: 'Savings account not found' });
             }
+
+            await logActivity(credited._id, userId, {
+                type: 'income',
+                amount: numericAmount,
+                description: 'Wallet to savings transfer',
+                walletId
+            });
 
             res.json({ message: 'Transfer successful', savingsAccount: credited });
         } catch (error) {
@@ -383,6 +421,8 @@ class SavingsAccountController {
                 updates.automation = req.body.automation;
             }
 
+            Object.assign(updates, pickProfileFields(req.body));
+
             if (Object.keys(updates).length === 0) {
                 return res.status(400).json({ error: 'No valid fields provided for update' });
             }
@@ -401,35 +441,61 @@ class SavingsAccountController {
         }
     }
 
+    // Only the description and date of a logged entry can be edited: changing the
+    // amount or type here would put the account balance out of sync with its history.
     static async updateTransaction(req, res) {
         try {
             const userId = getAuthenticatedUserId(req);
             const transactionId = req.params.id;
-            const account = await SavingsAccount.findOne({
-                userId,
-                isActive: true,
-                'transactions._id': transactionId
-            });
+
+            if (!ObjectId.isValid(transactionId)) {
+                return res.status(400).json({ error: 'Invalid transaction ID format' });
+            }
+
+            const updates = {};
+            if (typeof req.body.description === 'string') {
+                updates['transactions.$.description'] = req.body.description.trim().slice(0, 200);
+            }
+            if (req.body.date) {
+                const parsedDate = new Date(req.body.date);
+                if (Number.isNaN(parsedDate.getTime())) {
+                    return res.status(400).json({ error: 'Invalid date format' });
+                }
+                updates['transactions.$.date'] = parsedDate;
+            }
+
+            if (Object.keys(updates).length === 0) {
+                return res.status(400).json({ error: 'Only the description and date of a savings transaction can be changed' });
+            }
+
+            const account = await SavingsAccount.findOneAndUpdate(
+                { userId, isActive: true, 'transactions._id': transactionId },
+                { $set: updates },
+                { new: true }
+            );
             if (!account) {
                 return res.status(404).json({ error: 'Savings transaction not found' });
             }
 
-            const transaction = account.transactions.id(transactionId);
-            if (!transaction) {
-                return res.status(404).json({ error: 'Transaction not found' });
-            }
-
-            const allowedUpdates = ['amount', 'type', 'description', 'date', 'category', 'walletId'];
-            allowedUpdates.forEach((field) => {
-                if (field in req.body) {
-                    transaction[field] = req.body[field];
-                }
-            });
-
-            await account.save();
             res.json(account);
         } catch (error) {
             res.status(400).json({ error: 'Failed to update transaction' });
+        }
+    }
+
+    static async getSavingsTransactions(req, res) {
+        try {
+            const userId = getAuthenticatedUserId(req);
+            const accounts = await SavingsAccount.find({ userId, isActive: true }).select('name transactions');
+            const entries = accounts.flatMap((account) => account.transactions.map((entry) => ({
+                ...entry.toObject(),
+                savingsAccountId: account._id,
+                accountName: account.name
+            })));
+            entries.sort((a, b) => new Date(b.date) - new Date(a.date));
+            res.json(entries);
+        } catch (error) {
+            res.status(500).json({ error: 'Failed to get savings transactions' });
         }
     }
 
@@ -491,6 +557,14 @@ class SavingsAccountController {
                 );
                 return res.status(404).json({ error: 'Savings account not found' });
             }
+
+            await logActivity(accountId, userId, {
+                type: 'income',
+                amount: numericAmount,
+                description: typeof req.body.description === 'string' ? req.body.description.trim().slice(0, 200) : 'Deposit',
+                date: parseActivityDate(req.body.date),
+                walletId
+            });
 
             res.json({ message: 'Deposit successful', account: accountUpdate });
         } catch (error) {
@@ -557,6 +631,14 @@ class SavingsAccountController {
                 );
                 return res.status(404).json({ error: 'Wallet not found' });
             }
+
+            await logActivity(accountId, userId, {
+                type: 'expense',
+                amount: numericAmount,
+                description: typeof req.body.description === 'string' ? req.body.description.trim().slice(0, 200) : 'Withdrawal',
+                date: parseActivityDate(req.body.date),
+                walletId
+            });
 
             res.json({ message: 'Withdrawal successful', account: accountUpdate });
         } catch (error) {
@@ -631,9 +713,23 @@ class SavingsAccountController {
                 return res.status(404).json({ error: 'Destination account not found' });
             }
             
+            const transferNote = typeof req.body.description === 'string' ? req.body.description.trim().slice(0, 200) : '';
+            await logActivity(fromAccountId, userId, {
+                type: 'transfer',
+                amount: numericAmount,
+                description: transferNote || `Transfer to ${toAccountUpdate.name}`,
+                counterpartAccountId: toAccountId
+            });
+            await logActivity(toAccountId, userId, {
+                type: 'transfer',
+                amount: numericAmount,
+                description: transferNote || `Transfer from ${fromAccountUpdate.name}`,
+                counterpartAccountId: fromAccountId
+            });
+
             // Refresh documents for response
             const fromAccount = await SavingsAccount.findById(fromAccountId);
-            const toAccount = toAccountUpdate;
+            const toAccount = await SavingsAccount.findById(toAccountId);
             
             res.json({ 
                 message: 'Transfer successful', 
