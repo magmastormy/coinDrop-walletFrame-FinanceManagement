@@ -333,23 +333,11 @@ const Home = () => {
       <main id="main-content">
         {/* Hero */}
         <section className="lp-hero" id="top">
-          <div className="lp-bg-grid" aria-hidden="true" />
           <div className="lp-aurora lp-aurora-a" aria-hidden="true" />
           <div className="lp-aurora lp-aurora-b" aria-hidden="true" />
 
           <div className="lp-wrap">
             <div className="lp-hero-copy">
-              <motion.div
-                initial={reduce ? false : { opacity: 0, y: 16 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.7, ease: EASE_OUT }}
-              >
-                <span className="lp-pill">
-                  <span className="lp-pill-tag">New</span>
-                  AI-powered insights are live
-                </span>
-              </motion.div>
-
               <motion.h1
                 className="lp-h1"
                 initial={reduce ? false : { opacity: 0, y: 28 }}
@@ -357,7 +345,7 @@ const Home = () => {
                 transition={{ delay: 0.1, duration: 0.9, ease: EASE_OUT }}
               >
                 Your money,{' '}
-                <span className="lp-grad-text">finally in focus.</span>
+                <span className="lp-accent">finally in focus.</span>
               </motion.h1>
 
               <motion.p
@@ -529,8 +517,7 @@ const Home = () => {
         <section className="lp-section" id="features">
           <div className="lp-wrap">
             <Reveal className="lp-head-center">
-              <span className="lp-eyebrow">Features</span>
-              <h2 className="lp-h2">Everything you need.<br /><span className="lp-grad-text">Nothing you don&apos;t.</span></h2>
+              <h2 className="lp-h2">Everything you need.<br /><span className="lp-accent">Nothing you don&apos;t.</span></h2>
               <p className="lp-sub">
                 Experience the future of financial management with features designed to make your life easier and your finances healthier.
               </p>
@@ -638,7 +625,7 @@ const Home = () => {
             <div className="lp-stats">
               {socialProof.map((stat) => (
                 <div className="lp-stat" key={stat.label}>
-                  <div className="lp-stat-num lp-grad-text">
+                  <div className="lp-stat-num lp-accent">
                     <CountUp {...stat} />
                   </div>
                   <div className="lp-stat-label">{stat.label}</div>
@@ -652,8 +639,7 @@ const Home = () => {
         <section className="lp-section" id="how-it-works">
           <div className="lp-wrap">
             <Reveal className="lp-head-center">
-              <span className="lp-eyebrow">How it works</span>
-              <h2 className="lp-h2">From sign-up to <span className="lp-grad-text">in control</span><br />in three steps.</h2>
+              <h2 className="lp-h2">From sign-up to <span className="lp-accent">in control</span><br />in three steps.</h2>
             </Reveal>
 
             <div className="lp-steps">
@@ -674,8 +660,7 @@ const Home = () => {
         <section className="lp-section" id="pricing" style={{ paddingTop: 40 }}>
           <div className="lp-wrap">
             <Reveal className="lp-head-center">
-              <span className="lp-eyebrow">Pricing</span>
-              <h2 className="lp-h2">Simple, transparent <span className="lp-grad-text">pricing.</span></h2>
+              <h2 className="lp-h2">Simple, transparent <span className="lp-accent">pricing.</span></h2>
               <p className="lp-sub">Choose the plan that fits your needs. Start free, upgrade anytime.</p>
             </Reveal>
 
@@ -715,8 +700,7 @@ const Home = () => {
         <section className="lp-section" id="faq" style={{ paddingTop: 40 }}>
           <div className="lp-wrap">
             <Reveal className="lp-head-center">
-              <span className="lp-eyebrow">FAQ</span>
-              <h2 className="lp-h2">Questions, <span className="lp-grad-text">answered.</span></h2>
+              <h2 className="lp-h2">Questions, <span className="lp-accent">answered.</span></h2>
             </Reveal>
 
             <Reveal>
@@ -739,7 +723,7 @@ const Home = () => {
         <section className="lp-wrap">
           <Reveal>
             <div className="lp-cta">
-              <h2>Ready to take control of your <span className="lp-grad-text">finances?</span></h2>
+              <h2>Ready to take control of your <span className="lp-accent">finances?</span></h2>
               <p>
                 Join thousands of users who have already taken control of their financial future.
                 It&apos;s free, easy, and takes less than a minute to get started.
