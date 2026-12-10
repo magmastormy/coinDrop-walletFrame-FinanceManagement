@@ -1,3 +1,4 @@
+const { toIdString } = require('../utils/idUtils');
 const logger = require('../utils/logger');
 
 /**
@@ -63,7 +64,10 @@ const budgetEffect = (budget, tx) => {
 // direction: 1 applies the transaction to its budget, -1 takes it back out
 const applyBudgetEffect = async (userId, tx, direction) => {
     if (!tx || !tx.categoryId || !tx.walletId) return;
-    const budget = await Budget.findOne({ userId, category: tx.categoryId, walletId: tx.walletId });
+    const categoryId = toIdString(tx.categoryId);
+    const walletId = toIdString(tx.walletId);
+    if (!categoryId || !walletId) return;
+    const budget = await Budget.findOne({ userId, category: categoryId, walletId });
     if (!budget) return;
     const effect = budgetEffect(budget, tx) * direction;
     if (effect === 0) return;

@@ -542,22 +542,24 @@ class CategoryController {
                     continue;
                 }
 
+                const trainedCategoryId = toIdString(transaction.category);
+                const trainedDescription = String(transaction.description);
                 await Category.updateOne(
                     {
-                        _id: transaction.category,
+                        _id: trainedCategoryId,
                         userId,
-                        'patterns.pattern': { $ne: transaction.description }
+                        'patterns.pattern': { $ne: trainedDescription }
                     },
                     {
                         $push: {
                             patterns: {
-                                pattern: transaction.description,
+                                pattern: trainedDescription,
                                 confidence: 1
                             }
                         }
                     }
                 );
-                await categoryAIModel.learnCorrection(transaction.description, transaction.category);
+                await categoryAIModel.learnCorrection(trainedDescription, trainedCategoryId);
             }
             
             res.json({ message: 'Category model trained successfully' });

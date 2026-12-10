@@ -1,3 +1,5 @@
+const crypto = require('crypto');
+const { safeUploadExtension } = require('../utils/uploadUtils');
 const express = require('express');
 const { body } = require('express-validator');
 const { authMiddleware } = require('../middleware/authMiddleware');
@@ -9,7 +11,7 @@ const router = express.Router();
 const storage = multer.diskStorage({
     destination: 'uploads/',
     filename: (req, file, cb) => {
-        cb(null, `${Date.now()}-${file.originalname}`);
+        cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${safeUploadExtension(file.originalname)}`);
     }
 });
 

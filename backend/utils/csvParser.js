@@ -6,7 +6,8 @@
 const MAX_CSV_LENGTH = 5 * 1024 * 1024;
 
 const parseCsv = (text) => {
-    if (String(text || '').length > MAX_CSV_LENGTH) {
+    const content = String(text || '').replace(/^﻿/, '');
+    if (content.length > MAX_CSV_LENGTH) {
         const error = new Error('CSV file is too large');
         error.statusCode = 413;
         throw error;
@@ -16,7 +17,6 @@ const parseCsv = (text) => {
     let row = [];
     let cell = '';
     let inQuotes = false;
-    const content = String(text || '').replace(/^﻿/, '');
 
     for (let i = 0; i < content.length; i++) {
         const char = content[i];
