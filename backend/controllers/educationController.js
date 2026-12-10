@@ -50,7 +50,11 @@ class EducationController {
             });
 
             await education.save();
-            await education.populate('author images featuredImage');
+            await education.populate([
+                { path: 'author', select: 'username firstName lastName profilePicture' },
+                'images',
+                'featuredImage'
+            ]);
             
             res.status(201).json(education);
         } catch (error) {
@@ -139,7 +143,10 @@ class EducationController {
                 education._id,
                 { title, details: sanitizeHtml(details), category, images, featuredImage },
                 { new: true }
-            ).populate('author images featuredImage');
+            )
+                .populate('author', 'username firstName lastName profilePicture')
+                .populate('images')
+                .populate('featuredImage');
 
             res.status(200).json(updatedEducation);
         } catch (error) {
